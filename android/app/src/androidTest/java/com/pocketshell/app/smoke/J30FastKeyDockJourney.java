@@ -242,6 +242,12 @@ public class J30FastKeyDockJourney extends SharedAppDockerJourneyTest {
     static final int RESUME_CYCLES = 8;
     /** How long after the window is focused again a server-side IME restore is watched for. */
     private static final long RESUME_IME_WATCH_MS = 3_000;
+    /** How long the background trip may take to take the keyboard down before the journey gives up on it. */
+    private static final long LEAVE_IME_HIDDEN_TIMEOUT_MS = 15_000;
+    /** #3220 fault injection (--force-j30-resume-fault): the cycle never leaves, so nothing can hide the keyboard. */
+    static final String RESUME_FAULT_LEAVE_NEVER_HIDES = "leave-never-hides";
+    /** #3220 fault injection (--force-j30-resume-fault): the journey re-shows the IME once the window has focus again. */
+    static final String RESUME_FAULT_RESUME_RAISES_IME = "resume-raises-ime";
 
     /**
      * #3201: with the soft keyboard up on the focused terminal, the app goes to
@@ -257,8 +263,18 @@ public class J30FastKeyDockJourney extends SharedAppDockerJourneyTest {
      * cycles make the race show. Each cycle watches the window insets and the
      * input method service for {@link #RESUME_IME_WATCH_MS} after the window
      * has focus again, so a restore that lands late still fails.
+     *
+     * <p>{@code moveToState(CREATED)} returns once the app is stopped, which
+     * does not wait for the covering window to take IME focus and the system to
+     * hide the keyboard. Each cycle waits for that before it resumes (#3220), so
+     * a leave that never took the keyboard down fails as the leave's fault and
+     * is not reported as the resume bringing it back.
      */
     private JSONArray resumeNeverRaisesTheKeyboard() throws Exception {
+        String resumeFault = InstrumentationRegistry.getArguments().getString("j30ResumeFault", "");
+        assertTrue("--force-j30-resume-fault must be leave-never-hides, resume-raises-ime or unset, got "
+                + JSONObject.quote(resumeFault), resumeFault.isEmpty()
+                || RESUME_FAULT_LEAVE_NEVER_HIDES.equals(resumeFault) || RESUME_FAULT_RESUME_RAISES_IME.equals(resumeFault));
         JSONArray cycles = new JSONArray();
         for (int cycle = 1; cycle <= RESUME_CYCLES; cycle++) {
             if (!nativeState().getBoolean("imeVisible")) {
@@ -266,9 +282,18 @@ public class J30FastKeyDockJourney extends SharedAppDockerJourneyTest {
                 awaitImeVisible(true);
             }
             assertTerminalKeepsFocus("before background/resume cycle " + cycle);
-            scenario.moveToState(Lifecycle.State.CREATED);
+            // leave-never-hides: no background trip, so nothing can hide the keyboard.
+            if (!RESUME_FAULT_LEAVE_NEVER_HIDES.equals(resumeFault)) scenario.moveToState(Lifecycle.State.CREATED);
+            JSONObject leave = awaitLeaveHidKeyboard(cycle);
+            long stoppedAt = leave.getLong("stoppedAtUptimeMs");
             scenario.moveToState(Lifecycle.State.RESUMED);
+            leave.put("resumedAfterMs", SystemClock.uptimeMillis() - stoppedAt);
             awaitWindowFocus("resume cycle " + cycle);
+            leave.put("windowFocusedAfterMs", SystemClock.uptimeMillis() - stoppedAt);
+            // resume-raises-ime: the journey itself raises the keyboard again.
+            if (RESUME_FAULT_RESUME_RAISES_IME.equals(resumeFault)) focusTerminalForIme();
+            long firstPollAt = SystemClock.uptimeMillis();
+            leave.put("firstPollAfterMs", firstPollAt - stoppedAt);
             long watchUntil = SystemClock.uptimeMillis() + RESUME_IME_WATCH_MS;
             boolean insetsShown = false;
             while (SystemClock.uptimeMillis() < watchUntil) {
@@ -282,7 +307,8 @@ public class J30FastKeyDockJourney extends SharedAppDockerJourneyTest {
             String activeElement = evalString("document.activeElement?.tagName + '.' + String(document.activeElement?.className ?? '')");
             JSONObject record = new JSONObject().put("cycle", cycle).put("insetsShownAfterResume", insetsShown)
                     .put("imeServiceShown", after.getBoolean("imeServiceShown"))
-                    .put("keyboardCss", after.getDouble("keyboardCss")).put("activeElement", activeElement);
+                    .put("keyboardCss", after.getDouble("keyboardCss")).put("activeElement", activeElement)
+                    .put("leave", leave);
             cycles.put(record);
             Log.i(TAG, "PS3201Resume " + record);
             if (insetsShown || !after.getBoolean("imeClosed")) {
@@ -293,6 +319,49 @@ public class J30FastKeyDockJourney extends SharedAppDockerJourneyTest {
             }
         }
         return cycles;
+    }
+
+    /**
+     * Waits until the background trip has really taken the keyboard down: the
+     * app window has no focus, the input method service no longer reports
+     * {@code mInputShown=true} and the app's insets no longer report the IME.
+     * All times are milliseconds since {@code moveToState(CREATED)} returned.
+     */
+    private JSONObject awaitLeaveHidKeyboard(int cycle) throws Exception {
+        long stoppedAt = SystemClock.uptimeMillis();
+        boolean[] signals = {true, true, true};
+        long[] hiddenAt = {-1, -1, -1};
+        long waitedMs = 0;
+        while (true) {
+            signals = readLeaveImeSignals();
+            waitedMs = SystemClock.uptimeMillis() - stoppedAt;
+            for (int signal = 0; signal < signals.length; signal += 1) {
+                if (!signals[signal] && hiddenAt[signal] < 0) hiddenAt[signal] = waitedMs;
+            }
+            boolean hidden = !signals[0] && !signals[1] && !signals[2];
+            if (hidden || waitedMs >= LEAVE_IME_HIDDEN_TIMEOUT_MS) break;
+            SystemClock.sleep(100);
+        }
+        JSONObject leave = new JSONObject().put("waitMs", waitedMs).put("stoppedAtUptimeMs", stoppedAt)
+                .put("windowFocused", signals[0]).put("imeServiceShown", signals[1]).put("insetsImeVisible", signals[2])
+                .put("focusLostAfterMs", hiddenAt[0]).put("imeServiceHiddenAfterMs", hiddenAt[1])
+                .put("insetsHiddenAfterMs", hiddenAt[2]);
+        if (!signals[0] && !signals[1] && !signals[2]) return leave;
+        throw new AssertionError("the background trip never hid the soft keyboard before resume cycle " + cycle
+                + " of " + RESUME_CYCLES + " (the leave, not the resume, is at fault): " + leave
+                + " " + ScriptedIme.inputMethodState());
+    }
+
+    /** {the app window has focus, the input method service reports mInputShown, the app's insets report the IME}. */
+    private boolean[] readLeaveImeSignals() throws Exception {
+        boolean[] signals = new boolean[3];
+        scenario.onActivity(activity -> {
+            WindowInsets insets = activity.getWindow().getDecorView().getRootWindowInsets();
+            signals[0] = activity.hasWindowFocus();
+            signals[2] = insets != null && insets.isVisible(WindowInsets.Type.ime());
+        });
+        signals[1] = ScriptedIme.shell("dumpsys input_method").contains("mInputShown=true");
+        return signals;
     }
 
     private boolean imeInsetsVisible() {

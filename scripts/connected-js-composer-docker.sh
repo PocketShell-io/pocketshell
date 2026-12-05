@@ -13,6 +13,8 @@ SESSION_BASE="js2857-$(date +%s)"
 FORCE_FIRST_POST_ATTACH_TAP_MISS=0
 COMPOSER_FOCUS_MAX_ATTEMPTS=""
 FORCE_NO_SPEECH_STAGE_FAILURE=0
+FORCE_SCRIM_TAP_INJECTION_DELAY_MS=""
+FORCE_SCRIM_TAP_KEYBOARD_RISE=0
 NO_SPEECH_ONLY=0
 # Issue #3062 hang guard: one instrumentation phase may not run longer than
 # this. A hung phase is force-stopped and reported, instead of sitting until
@@ -29,6 +31,7 @@ usage() {
 Usage: scripts/connected-js-composer-docker.sh --port 2243|2244|2245 [--session-prefix NAME] [--suffix TOKEN]
        [--force-first-post-attach-tap-miss] [--composer-focus-max-attempts 1|2]
        [--force-no-speech-stage-failure] [--no-speech-only]
+       [--force-scrim-tap-injection-delay-ms 0..10000] [--force-scrim-tap-keyboard-rise]
 
 Builds and runs the packaged composer journey against an already healthy
 agents fixture pool lane, then checks exact bytes and insert/uncertain markers
@@ -38,6 +41,18 @@ Each instrumentation phase is bounded by COMPOSER_PHASE_TIMEOUT_SECONDS
 (default 900). --force-no-speech-stage-failure makes the #3062 stage fail on
 purpose after its warning appears, to prove that a failure ends the run with
 its message (and is expected to fail the lane).
+
+--force-scrim-tap-injection-delay-ms N makes every scrim tap (#3216) sleep N
+milliseconds immediately before its touch is injected. It stands in for a
+stall between measuring the tap point and injecting it, while the keyboard may
+still be moving the composer sheet.
+
+--force-scrim-tap-keyboard-rise makes the scrim tap that dismisses an open
+composer sheet (#3216) hide the keyboard, measure its point 24 px above the
+sheet in that keyboard-down layout, then raise the keyboard again before the
+tap. It stands in for the CI window between the composer opening and the
+keyboard arriving, and is expected to fail the lane on the unfixed journey:
+the lifted sheet covers the stale point and the composer stays open.
 
 --no-speech-only runs the dedicated keyboard/no-speech regression and its
 Docker marker assertions. The default also requires the full prepare/resume flow.
@@ -81,6 +96,15 @@ while [[ $# -gt 0 ]]; do
       COMPOSER_FOCUS_MAX_ATTEMPTS="$2"
       shift 2
       ;;
+    --force-scrim-tap-injection-delay-ms)
+      [[ $# -ge 2 ]] || fail '--force-scrim-tap-injection-delay-ms needs a value of 0 to 10000 milliseconds'
+      FORCE_SCRIM_TAP_INJECTION_DELAY_MS="$2"
+      shift 2
+      ;;
+    --force-scrim-tap-keyboard-rise)
+      FORCE_SCRIM_TAP_KEYBOARD_RISE=1
+      shift
+      ;;
     --help|-h)
       usage
       exit 0
@@ -96,6 +120,12 @@ done
 if [[ -n "$COMPOSER_FOCUS_MAX_ATTEMPTS" && ! "$COMPOSER_FOCUS_MAX_ATTEMPTS" =~ ^[12]$ ]]; then
   fail '--composer-focus-max-attempts must be 1 or 2'
 fi
+if [[ -n "$FORCE_SCRIM_TAP_INJECTION_DELAY_MS" ]]; then
+  [[ "$FORCE_SCRIM_TAP_INJECTION_DELAY_MS" =~ ^[0-9]{1,5}$ ]] \
+    || fail '--force-scrim-tap-injection-delay-ms must be an integer of 0 to 10000 milliseconds'
+  (( 10#$FORCE_SCRIM_TAP_INJECTION_DELAY_MS <= 10000 )) \
+    || fail '--force-scrim-tap-injection-delay-ms must be an integer of 0 to 10000 milliseconds'
+fi
 ARTIFACT_RUN_ID="${SESSION_BASE}-$(date +%s%N)"
 evidence_dir="$ROOT_DIR/android/app/build/outputs/js-composer/$ARTIFACT_RUN_ID"
 mkdir -p "$evidence_dir"
@@ -104,6 +134,8 @@ run_id=$ARTIFACT_RUN_ID
 session_prefix=$SESSION_BASE
 docker_port=$PORT
 app_suffix=$SUFFIX
+force_scrim_tap_injection_delay_ms=${FORCE_SCRIM_TAP_INJECTION_DELAY_MS:-0}
+force_scrim_tap_keyboard_rise=$FORCE_SCRIM_TAP_KEYBOARD_RISE
 started_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 EOF
 [[ -x "$ADB" ]] || fail "adb is missing or not executable: $ADB"
@@ -193,6 +225,12 @@ if [[ -n "$COMPOSER_FOCUS_MAX_ATTEMPTS" ]]; then
 fi
 if [[ "$FORCE_NO_SPEECH_STAGE_FAILURE" == 1 ]]; then
   composer_instrumentation_args+=(-e composer3062ForceFailure after-warning)
+fi
+if [[ -n "$FORCE_SCRIM_TAP_INJECTION_DELAY_MS" ]]; then
+  composer_instrumentation_args+=(-e composerScrimTapInjectionDelayMs "$FORCE_SCRIM_TAP_INJECTION_DELAY_MS")
+fi
+if [[ "$FORCE_SCRIM_TAP_KEYBOARD_RISE" == 1 ]]; then
+  composer_instrumentation_args+=(-e composerScrimTapKeyboardRise true)
 fi
 asset_logcat="$evidence_dir/composer-assets-live-logcat.txt"
 asset_logcat_pid=""

@@ -26,6 +26,7 @@ import androidx.test.platform.app.InstrumentationRegistry;
 
 import com.pocketshell.app.LegacyShellLaunch;
 import com.pocketshell.app.MainActivity;
+import com.pocketshell.app.ime.ScriptedIme;
 
 import org.json.JSONException;
 import org.json.JSONArray;
@@ -67,6 +68,8 @@ public abstract class ComposerJourneySupport {
     private static final String DICTATED_BEFORE_SCREEN_OFF = "dictated before the screen turned off";
     private static final String DICTATED_BEFORE_SCRIM_TAP = "and words before the scrim tap";
     private static final String COMPOSER_DRAFTS_STORAGE_KEY = "pocketshell.composerDrafts.v1";
+    /** The blurred scrim is slow to draw on a starved emulator, so the tap's events can be seconds apart. */
+    private static final long SCRIM_TAP_EVENT_TIMEOUT_MS = 5_000;
     private JSONObject keyboardUpGridFidelity;
 
     private static final class SnippetScreenshotCapture {
@@ -93,6 +96,15 @@ public abstract class ComposerJourneySupport {
     private String expectedSnippetHostId;
     private boolean forceFirstPostAttachTapMiss;
     private int composerFocusMaxAttempts = 2;
+    /** #3216 fault injection (--force-scrim-tap-injection-delay-ms): a stall right before the scrim tap is injected. */
+    private int composerScrimTapInjectionDelayMs;
+    private static final int MAX_SCRIM_TAP_INJECTION_DELAY_MS = 10_000;
+    /** #3216 fault injection (--force-scrim-tap-keyboard-rise): the scrim point is measured before the keyboard lifts the sheet. */
+    private boolean composerScrimTapKeyboardRise;
+    /** Set around the scrim tap that dismisses an open sheet, so the keyboard-rise knob acts on that tap only. */
+    private boolean scrimTapKeyboardRiseArmed;
+    private static final String PROMPT_COMPOSER = "[data-testid=prompt-composer]";
+    private static final String PROMPT_COMPOSER_SCRIM = "[data-testid=prompt-composer-scrim]";
     private final JSONArray focusTapAttempts = new JSONArray();
     private final JSONArray composerActionTapEvidence = new JSONArray();
     private JSONObject lastPhysicalTapEvidence;
@@ -165,6 +177,18 @@ public abstract class ComposerJourneySupport {
         }
         assertTrue("composer focus attempt limit must stay bounded to one or two taps",
                 composerFocusMaxAttempts >= 1 && composerFocusMaxAttempts <= 2);
+        try {
+            composerScrimTapInjectionDelayMs = Integer.parseInt(
+                    arguments.getString("composerScrimTapInjectionDelayMs", "0"));
+        } catch (NumberFormatException error) {
+            throw new AssertionError("composer scrim tap injection delay must be an integer of milliseconds", error);
+        }
+        assertTrue("composer scrim tap injection delay must stay between 0 and " + MAX_SCRIM_TAP_INJECTION_DELAY_MS + " ms",
+                composerScrimTapInjectionDelayMs >= 0 && composerScrimTapInjectionDelayMs <= MAX_SCRIM_TAP_INJECTION_DELAY_MS);
+        String scrimTapKeyboardRise = arguments.getString("composerScrimTapKeyboardRise", "false");
+        assertTrue("composerScrimTapKeyboardRise must be true or false, got " + JSONObject.quote(scrimTapKeyboardRise),
+                "true".equals(scrimTapKeyboardRise) || "false".equals(scrimTapKeyboardRise));
+        composerScrimTapKeyboardRise = Boolean.parseBoolean(scrimTapKeyboardRise);
         assertNotNull("pass the Docker fixture port with sshPort", port);
         assertNotNull("pass the app-private staged fixture path with sshPrivateKeyPath", keyPath);
         assertNotNull("pass unique composer session names with sshSessionName", nameBase);
@@ -1047,32 +1071,213 @@ public abstract class ComposerJourneySupport {
                 result.startsWith("{") && new JSONObject(result).optBoolean("emitted"));
     }
 
-    /** Physically tap the scrim in the strip above the composer sheet (a real outside tap). */
+    /**
+     * Physically tap the scrim in the strip above the composer sheet (a real
+     * outside tap), with the contract of {@link #tapComposerAction}: the page
+     * settles first, the layout is read again right before the touch, and a
+     * trusted down, up and click must reach the scrim (#3216).
+     */
     private void tapScrimAboveComposerSheet() throws Exception {
         beforeFirstInjectedInput("before the scrim tap");
-        JSONObject point = evalJson("(() => {const scrim=document.querySelector('[data-testid=prompt-composer-scrim]');"
-                + "const sheet=document.querySelector('[data-testid=prompt-composer]');"
-                + "if(!scrim||!sheet)return JSON.stringify({missing:true});"
-                + "const top=sheet.getBoundingClientRect().top;const x=innerWidth/2,y=Math.max(8,Math.min(top/2,top-24));"
-                + "return JSON.stringify({x,y,sheetTop:top,width:innerWidth,cssHeight:innerHeight,"
-                + "hitIsScrim:document.elementFromPoint(x,y)===scrim});})()");
-        assertTrue("the composer sheet and its scrim must be present: " + point, !point.optBoolean("missing"));
+        boolean keyboardRise = scrimTapKeyboardRiseArmed && composerCanRaiseKeyboard();
+        scrimTapKeyboardRiseArmed = false;
+        if (keyboardRise) awaitKeyboardDownComposerSheetLayout();
+        JSONObject settled = null;
+        JSONObject latest = null;
+        for (int attempt = 1; attempt <= MAX_PRE_INJECTION_LAYOUT_ATTEMPTS; attempt += 1) {
+            settled = awaitStableScrimTapLayout();
+            boolean stalePoint = keyboardRise && attempt == 1;
+            if (stalePoint) {
+                Log.i("PS2920Tap", "SCRIM_TAP_KEYBOARD_RISE|measured|" + scrimTapPoint(settled, true));
+                ensureImeVisible("scrim-tap-keyboard-rise");
+                SystemClock.sleep(composerScrimTapInjectionDelayMs);
+            }
+            latest = readScrimTapLayout();
+            if (!latest.optBoolean("missing") && sameScrimTapLayout(settled, latest)) {
+                if (!stalePoint) SystemClock.sleep(composerScrimTapInjectionDelayMs);
+                tapScrimAt(scrimTapPoint(settled, stalePoint), settled);
+                return;
+            }
+            Log.w("PS2920Tap", "SCRIM_TAP_PRE_INJECTION_LAYOUT_RETRY|" + artifactRunId + "|attempt=" + attempt
+                    + "|max=" + MAX_PRE_INJECTION_LAYOUT_ATTEMPTS + "|noTouchInjected=true|settled=" + settled
+                    + "|latest=" + latest);
+        }
+        throw new AssertionError("the composer sheet kept moving before the scrim tap could be injected (no touch injected) after "
+                + MAX_PRE_INJECTION_LAYOUT_ATTEMPTS + " bounded attempts; settled=" + settled + ", latest=" + latest);
+    }
+
+    /** Injects the one scrim touch, then proves a trusted down, up and click reached the scrim itself ({@code @click.self}). */
+    private void tapScrimAt(JSONObject point, JSONObject settled) throws Exception {
         assertTrue("the tap point above the sheet must hit the scrim: " + point, point.getBoolean("hitIsScrim"));
-        AtomicReference<float[]> screenPoint = new AtomicReference<>();
-        onActivity(activity -> {
-            WebView webView = findWebView(activity.getWindow().getDecorView());
-            assertNotNull("packaged Capacitor activity must contain a WebView", webView);
-            int[] location = new int[2];
-            webView.getLocationOnScreen(location);
-            float scaleX = webView.getWidth() / (float) point.optDouble("width");
-            float scaleY = webView.getHeight() / (float) point.optDouble("cssHeight");
-            screenPoint.set(new float[] {
-                    location[0] + (float) point.optDouble("x") * scaleX,
-                    location[1] + (float) point.optDouble("y") * scaleY});
-        });
-        float[] screen = screenPoint.get();
+        JSONObject mapping = settled.getJSONObject("nativeMapping");
+        float[] screen = {
+                mapping.getInt("webViewScreenX") + (float) point.getDouble("x")
+                        * (mapping.getInt("webViewWidthPx") / (float) point.getDouble("width")),
+                mapping.getInt("webViewScreenY") + (float) point.getDouble("y")
+                        * (mapping.getInt("webViewHeightPx") / (float) point.getDouble("cssHeight"))};
+        beginComposerActionTapObservation(PROMPT_COMPOSER_SCRIM, true);
         PhysicalTap.Result tap = PhysicalTap.tap(screen[0], screen[1]);
         assertTrue("the scrim tap must be injected", tap.downInjected && tap.upInjected);
+        JSONObject observation = awaitComposerActionPhysicalClick(
+                PROMPT_COMPOSER_SCRIM, tap.upEventTime, SCRIM_TAP_EVENT_TIMEOUT_MS);
+        // The shared observation describes the last composer-action tap; this tap has its own.
+        observation.put("physicalTap", new JSONObject().put("screenX", screen[0]).put("screenY", screen[1])
+                .put("touchDownUptimeMs", tap.downTime).put("touchUpUptimeMs", tap.upEventTime));
+        Log.i("PS2920Tap", "SCRIM_TAP|" + artifactRunId + "|point=" + point + "|settled=" + settled + "|" + observation);
+        if (!observation.optBoolean("trustedPointerDownOnTarget")
+                || !observation.optBoolean("trustedPointerUpOnTarget")
+                || !observation.optBoolean("trustedClickOnTarget")) {
+            throw new AssertionError("the physical scrim tap did not reach the scrim with a trusted down, up and click"
+                    + " (the tap, not the composer, is at fault): trusted events=" + trustedEvents(observation)
+                    + ", point=" + point + ", screen=" + screen[0] + "," + screen[1] + ", settled=" + settled);
+        }
+    }
+
+    private JSONObject awaitStableScrimTapLayout() throws Exception {
+        // Each sample is a WebView evaluation, a main-thread native read and a
+        // shell dump of the input method service. On a starved emulator that can
+        // take seconds, so use the file's standard wait budget like
+        // awaitStableComposerActionTarget.
+        long deadline = SystemClock.uptimeMillis() + WAIT_TIMEOUT_MILLIS;
+        JSONObject previous = null;
+        JSONObject last = null;
+        int stableSamples = 0;
+        while (SystemClock.uptimeMillis() < deadline) {
+            last = readScrimTapLayout();
+            assertTrue("the composer sheet and its scrim must be present: " + last, !last.optBoolean("missing"));
+            if (scrimTapKeyboardAtRest(last) && previous != null && sameScrimTapLayout(previous, last)) {
+                stableSamples += 1;
+            } else {
+                stableSamples = scrimTapKeyboardAtRest(last) ? 1 : 0;
+            }
+            if (stableSamples >= 3) {
+                Log.i("PS2920Tap", "SCRIM_LAYOUT_STABLE|" + artifactRunId + "|" + last);
+                return last;
+            }
+            previous = scrimTapKeyboardAtRest(last) ? last : null;
+            Thread.sleep(75);
+        }
+        throw new AssertionError("the scrim tap layout did not hold three stable samples with the keyboard at rest: previous="
+                + previous + ", last=" + last);
+    }
+
+    /**
+     * A sample counts only with the keyboard at rest. The input method service
+     * flips {@code mInputShown} when it dispatches a show or a hide, while the
+     * insets and the page layout follow later, so a layout can look settled in
+     * that gap.
+     */
+    private static boolean scrimTapKeyboardAtRest(JSONObject layout) throws JSONException {
+        return layout.getBoolean("imeServiceShown") == layout.getJSONObject("nativeMapping").getBoolean("imeVisible");
+    }
+
+    private JSONObject readScrimTapLayout() throws Exception {
+        JSONObject layout = evalJson("(() => {const scrim=document.querySelector(" + JSONObject.quote(PROMPT_COMPOSER_SCRIM)
+                + ");const sheet=document.querySelector(" + JSONObject.quote(PROMPT_COMPOSER) + ");"
+                + "if(!scrim||!sheet)return JSON.stringify({missing:true});const rect=sheet.getBoundingClientRect();"
+                + "const x=innerWidth/2,above=Math.max(8,rect.top-24),y=Math.max(8,Math.min(rect.top/2,rect.top-24));"
+                + "return JSON.stringify({innerWidth,innerHeight,visualViewportHeight:window.visualViewport?.height??innerHeight,"
+                + "visualViewportOffsetTop:window.visualViewport?.offsetTop??0,top:rect.top,bottom:rect.bottom,"
+                + "left:rect.left,right:rect.right,width:rect.width,height:rect.height,x,y,yAboveSheet:above,"
+                + "hitIsScrim:document.elementFromPoint(x,y)===scrim,"
+                + "aboveSheetHitIsScrim:document.elementFromPoint(x,above)===scrim});})()");
+        if (layout.optBoolean("missing")) return layout;
+        AtomicReference<JSONObject> nativeMapping = new AtomicReference<>();
+        onActivity(activity -> nativeMapping.set(nativeWebViewMapping(activity)));
+        return layout.put("nativeMapping", nativeMapping.get())
+                .put("imeServiceShown", ScriptedIme.shell("dumpsys input_method").contains("mInputShown=true"));
+    }
+
+    /** The scrim tap's page point taken from a settled sample; under the keyboard-rise knob it is the strip just above the sheet. */
+    private static JSONObject scrimTapPoint(JSONObject settled, boolean keyboardRise) throws JSONException {
+        return new JSONObject().put("x", settled.getDouble("x"))
+                .put("y", settled.getDouble(keyboardRise ? "yAboveSheet" : "y"))
+                .put("sheetTop", settled.getDouble("top")).put("width", settled.getDouble("innerWidth"))
+                .put("cssHeight", settled.getDouble("innerHeight"))
+                .put("hitIsScrim", settled.getBoolean(keyboardRise ? "aboveSheetHitIsScrim" : "hitIsScrim"));
+    }
+
+    /** What sameComposerActionTapLayout compares, for the sheet's rect, plus the scrim hit at both tap points. */
+    private boolean sameScrimTapLayout(JSONObject left, JSONObject right) throws JSONException {
+        for (String key : new String[]{"innerWidth", "innerHeight", "visualViewportHeight", "visualViewportOffsetTop",
+                "top", "bottom", "left", "right", "width", "height"}) {
+            if (Math.abs(left.getDouble(key) - right.getDouble(key)) > 0.5) return false;
+        }
+        JSONObject leftNative = left.getJSONObject("nativeMapping");
+        JSONObject rightNative = right.getJSONObject("nativeMapping");
+        for (String key : new String[]{"webViewScreenX", "webViewScreenY", "webViewWidthPx", "webViewHeightPx"}) {
+            if (leftNative.getInt(key) != rightNative.getInt(key)) return false;
+        }
+        return left.getBoolean("hitIsScrim") == right.getBoolean("hitIsScrim")
+                && left.getBoolean("aboveSheetHitIsScrim") == right.getBoolean("aboveSheetHitIsScrim")
+                && leftNative.getBoolean("imeVisible") == rightNative.getBoolean("imeVisible");
+    }
+
+    private JSONObject nativeWebViewMapping(MainActivity activity) {
+        WebView webView = findWebView(activity.getWindow().getDecorView());
+        assertNotNull("packaged Capacitor activity must contain a WebView", webView);
+        int[] location = new int[2];
+        webView.getLocationOnScreen(location);
+        WindowInsets insets = activity.getWindow().getDecorView().getRootWindowInsets();
+        try {
+            return new JSONObject()
+                    .put("webViewScreenX", location[0])
+                    .put("webViewScreenY", location[1])
+                    .put("webViewWidthPx", webView.getWidth())
+                    .put("webViewHeightPx", webView.getHeight())
+                    .put("imeVisible", insets != null && insets.isVisible(WindowInsets.Type.ime()));
+        } catch (JSONException error) {
+            throw new RuntimeException(error);
+        }
+    }
+
+    private static JSONArray trustedEvents(JSONObject observation) throws JSONException {
+        JSONArray trusted = new JSONArray();
+        JSONArray events = observation.optJSONArray("events");
+        for (int index = 0; events != null && index < events.length(); index += 1) {
+            JSONObject event = events.getJSONObject(index);
+            if (event.optBoolean("isTrusted")) trusted.put(event);
+        }
+        return trusted;
+    }
+
+    /** False only while dictating: the page then keeps the keyboard down and hides the draft as a one-pixel anchor. */
+    private boolean composerCanRaiseKeyboard() throws Exception {
+        return !"true".equals(evalRaw("document.querySelector('[data-testid=prompt-draft]')"
+                + "?.classList.contains('composer-draft--dictation-anchor')"));
+    }
+
+    /**
+     * #3216 fault injection: put the page in its keyboard-down layout, so the
+     * scrim point measured next is stale once the keyboard lifts the sheet. It
+     * stands in for the CI window between the composer opening and the keyboard
+     * arriving.
+     */
+    private void awaitKeyboardDownComposerSheetLayout() throws Exception {
+        String beforeHide = readComposerSheetLayout();
+        boolean imeWasVisible = isImeVisible();
+        requestImeHide();
+        // The insets report the IME hidden before the page has resized, so a
+        // layout that was already stable with the keyboard up must not count.
+        boolean resized = !imeWasVisible;
+        long deadline = SystemClock.uptimeMillis() + WAIT_TIMEOUT_MILLIS;
+        String previous = null;
+        String last = beforeHide;
+        int stableSamples = 0;
+        while (SystemClock.uptimeMillis() < deadline) {
+            last = readComposerSheetLayout();
+            resized = resized || !last.equals(beforeHide);
+            stableSamples = resized && last.equals(previous) ? stableSamples + 1 : (resized ? 1 : 0);
+            if (stableSamples >= 3 && !isImeVisible()) return;
+            previous = last;
+            Thread.sleep(75);
+        }
+        throw new AssertionError("the composer sheet never settled in its keyboard-down layout: " + last);
+    }
+
+    private String readComposerSheetLayout() throws Exception {
+        return evalString("(() => {const rect=document.querySelector(" + JSONObject.quote(PROMPT_COMPOSER)
+                + ")?.getBoundingClientRect();return JSON.stringify({top:rect?.top,bottom:rect?.bottom,innerHeight});})()");
     }
 
     private void importAndSelectKey(String keyPath, String suffix) throws Exception {
@@ -1857,7 +2062,12 @@ public abstract class ComposerJourneySupport {
     /** A modal composer sheet's scrim covers the app bar (S4a); a user dismisses it before navigating. The draft persists. */
     private void dismissComposerSheetIfOpen() throws Exception {
         if ("true".equals(evalRaw("!!document.querySelector('[data-testid=prompt-composer-scrim]')"))) {
-            tapScrimAboveComposerSheet();
+            scrimTapKeyboardRiseArmed = composerScrimTapKeyboardRise;
+            try {
+                tapScrimAboveComposerSheet();
+            } finally {
+                scrimTapKeyboardRiseArmed = false;
+            }
             awaitJsTrue("!document.querySelector('[data-testid=prompt-composer]')", 10_000);
         }
     }
@@ -2277,16 +2487,22 @@ public abstract class ComposerJourneySupport {
     }
 
     private void beginComposerActionTapObservation(String selector) throws Exception {
+        beginComposerActionTapObservation(selector, false);
+    }
+
+    /** {@code exactTarget} requires each event's target to be the element itself, as an {@code @click.self} handler sees it. */
+    private void beginComposerActionTapObservation(String selector, boolean exactTarget) throws Exception {
         evalString("(() => {let state=window.__ps2920ComposerActionTap;"
-                + "if(!state){state={selector:'',events:[]};window.__ps2920ComposerActionTap=state;"
+                + "if(!state){state={selector:'',exactTarget:false,events:[]};window.__ps2920ComposerActionTap=state;"
                 + "const label=node=>node?{tag:node.tagName||'',id:node.id||'',testid:node.getAttribute?.('data-testid')||'',"
                 + "className:typeof node.className==='string'?node.className:''}:null;"
                 + "for(const type of ['pointerdown','pointerup','click'])document.addEventListener(type,event=>{"
                 + "const current=window.__ps2920ComposerActionTap;if(!current?.selector)return;const target=event.target;"
-                + "const matches=!!target?.closest?.(current.selector);current.events.push({type,isTrusted:event.isTrusted,"
+                + "const matches=current.exactTarget?target===document.querySelector(current.selector)"
+                + ":!!target?.closest?.(current.selector);current.events.push({type,isTrusted:event.isTrusted,"
                 + "targetMatchesRequested:matches,target:label(target),clientX:event.clientX??null,clientY:event.clientY??null,"
                 + "timeStamp:event.timeStamp});},true);}state.selector=" + JSONObject.quote(selector)
-                + ";state.events=[];state.startedAt=performance.now();return 'armed';})()");
+                + ";state.exactTarget=" + exactTarget + ";state.events=[];state.startedAt=performance.now();return 'armed';})()");
     }
 
     private JSONObject awaitComposerActionPhysicalClick(String selector, long touchUpUptimeMs, long timeoutMillis)

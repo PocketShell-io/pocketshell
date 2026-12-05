@@ -12,6 +12,7 @@ PORT=""
 SESSION_BASE="js2884-$(date +%s)"
 FORCE_FIRST_POST_ATTACH_TAP_MISS="false"
 PROMPT_FOCUS_MAX_ATTEMPTS="2"
+J30_RESUME_FAULT=""
 
 fail() {
   printf 'FAIL: %s\n' "$1" >&2
@@ -20,7 +21,7 @@ fail() {
 
 usage() {
   cat <<'USAGE'
-Usage: scripts/connected-js-hotkeys-docker.sh --port 2243|2244|2245 [--session-prefix NAME] [--suffix TOKEN] [--force-first-post-attach-tap-miss] [--prompt-focus-max-attempts 1|2]
+Usage: scripts/connected-js-hotkeys-docker.sh --port 2243|2244|2245 [--session-prefix NAME] [--suffix TOKEN] [--force-first-post-attach-tap-miss] [--prompt-focus-max-attempts 1|2] [--force-j30-resume-fault leave-never-hides|resume-raises-ime]
 
 Builds and runs the packaged Android fast-key journey against a healthy agents
 fixture lane, then compares the captured PTY files with an independent SSH
@@ -31,6 +32,13 @@ Two journeys run in one instrumentation pass: J23 drives the legacy phone
 shell's dock (opted in explicitly); J30 (#3158) drives the dock the shared
 shell -- the shell the app boots -- contributes to core's terminal.dock,
 answering a Claude-style approval menu with the soft keyboard closed and open.
+
+--force-j30-resume-fault makes J30's background/resume cycle (#3201) fail on
+purpose, to prove how each cause is reported. leave-never-hides skips the
+background trip, so nothing can hide the keyboard: the journey must fail
+saying the leave never hid it. resume-raises-ime shows the keyboard again once
+the window has focus back: the journey must fail saying the resume brought the
+keyboard back. Both modes are expected to fail the lane.
 
 Start an unclaimed lane with scripts/agents-pool.sh up PORT first. This runner
 does not create or tear down Docker state.
@@ -63,6 +71,11 @@ while [[ $# -gt 0 ]]; do
       PROMPT_FOCUS_MAX_ATTEMPTS="$2"
       shift 2
       ;;
+    --force-j30-resume-fault)
+      [[ $# -ge 2 ]] || fail '--force-j30-resume-fault needs a value of leave-never-hides or resume-raises-ime'
+      J30_RESUME_FAULT="$2"
+      shift 2
+      ;;
     --help|-h)
       usage
       exit 0
@@ -75,6 +88,12 @@ done
 [[ "$SESSION_BASE" =~ ^[A-Za-z0-9-]{8,32}$ ]] || fail '--session-prefix must be 8-32 letters, digits, or dashes'
 [[ "$SUFFIX" =~ ^[A-Za-z0-9._]+$ ]] || fail '--suffix must match [A-Za-z0-9._]+'
 [[ "$PROMPT_FOCUS_MAX_ATTEMPTS" =~ ^[12]$ ]] || fail '--prompt-focus-max-attempts must be 1 or 2'
+[[ -z "$J30_RESUME_FAULT" || "$J30_RESUME_FAULT" =~ ^(leave-never-hides|resume-raises-ime)$ ]] \
+  || fail '--force-j30-resume-fault must be leave-never-hides or resume-raises-ime'
+j30_resume_fault_args=()
+if [[ -n "$J30_RESUME_FAULT" ]]; then
+  j30_resume_fault_args=("-Pandroid.testInstrumentationRunnerArguments.j30ResumeFault=$J30_RESUME_FAULT")
+fi
 ARTIFACT_RUN_ID="${SESSION_BASE}-$(date +%s%N)"
 evidence_dir="$ROOT_DIR/android/app/build/outputs/js-hotkeys/$ARTIFACT_RUN_ID"
 mkdir -p "$evidence_dir"
@@ -85,6 +104,7 @@ docker_port=$PORT
 app_suffix=$SUFFIX
 force_first_post_attach_tap_miss=$FORCE_FIRST_POST_ATTACH_TAP_MISS
 prompt_focus_max_attempts=$PROMPT_FOCUS_MAX_ATTEMPTS
+j30_resume_fault=$J30_RESUME_FAULT
 started_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 EOF
 [[ -x "$ADB" ]] || fail "adb is missing or not executable: $ADB"
@@ -317,6 +337,7 @@ if pocketshell_run_without_avd_lock_fd_to_log "$evidence_dir/hotkeys-gradle.log"
     "-Pandroid.testInstrumentationRunnerArguments.artifactRunId=$ARTIFACT_RUN_ID" \
     "-Pandroid.testInstrumentationRunnerArguments.fastKeysForceFirstPostAttachTapMiss=$FORCE_FIRST_POST_ATTACH_TAP_MISS" \
     "-Pandroid.testInstrumentationRunnerArguments.fastKeysPromptFocusMaxAttempts=$PROMPT_FOCUS_MAX_ATTEMPTS" \
+    "${j30_resume_fault_args[@]}" \
     --stacktrace --console=plain; then
   :
 else
