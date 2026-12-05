@@ -688,6 +688,13 @@ async function rapidReturn(name) {
 }
 
 async function selectGrace(ms) {
+  // The previous case ends on a HOME/return, and the app may still be
+  // re-attaching: a More tap that lands on the shell mid-resume is swallowed
+  // and the menu never opens (run 47563821499). Open Settings only on the
+  // attached, settled page.
+  await samePageAfterAttach();
+  await page.waitFor("document.visibilityState === 'visible'", 'a foreground page before opening Settings', 15_000);
+  await sleep(500);
   // The host list has a Settings gear; inside a workspace on a phone the gear
   // is gone (S2, #3121) and Settings is a row of the overflow (⋮) menu.
   const opened = await page.eval(`(() => { const b = [...document.querySelectorAll('button[title="Settings"]')].find((n) => n.offsetParent !== null);

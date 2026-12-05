@@ -292,6 +292,9 @@ public class J30FastKeyDockJourney extends SharedAppDockerJourneyTest {
             leave.put("windowFocusedAfterMs", SystemClock.uptimeMillis() - stoppedAt);
             // resume-raises-ime: the journey itself raises the keyboard again.
             if (RESUME_FAULT_RESUME_RAISES_IME.equals(resumeFault)) focusTerminalForIme();
+            // The insets of the window were frozen while it was stopped; read them
+            // only after the resumed window has drawn frames and re-dispatched them.
+            awaitFrames(3);
             long firstPollAt = SystemClock.uptimeMillis();
             leave.put("firstPollAfterMs", firstPollAt - stoppedAt);
             long watchUntil = SystemClock.uptimeMillis() + RESUME_IME_WATCH_MS;
@@ -338,7 +341,11 @@ public class J30FastKeyDockJourney extends SharedAppDockerJourneyTest {
             for (int signal = 0; signal < signals.length; signal += 1) {
                 if (!signals[signal] && hiddenAt[signal] < 0) hiddenAt[signal] = waitedMs;
             }
-            boolean hidden = !signals[0] && !signals[1] && !signals[2];
+            // The stopped window is not traversed, so its cached insets may keep
+            // reporting the IME as visible long after the service hid it (CI runs
+            // 47563835226, 47571670728: window unfocused and mInputShown=false after
+            // 134/257 ms, insets still true at 15 s). They are recorded, not awaited.
+            boolean hidden = !signals[0] && !signals[1];
             if (hidden || waitedMs >= LEAVE_IME_HIDDEN_TIMEOUT_MS) break;
             SystemClock.sleep(100);
         }
@@ -346,7 +353,7 @@ public class J30FastKeyDockJourney extends SharedAppDockerJourneyTest {
                 .put("windowFocused", signals[0]).put("imeServiceShown", signals[1]).put("insetsImeVisible", signals[2])
                 .put("focusLostAfterMs", hiddenAt[0]).put("imeServiceHiddenAfterMs", hiddenAt[1])
                 .put("insetsHiddenAfterMs", hiddenAt[2]);
-        if (!signals[0] && !signals[1] && !signals[2]) return leave;
+        if (!signals[0] && !signals[1]) return leave;
         throw new AssertionError("the background trip never hid the soft keyboard before resume cycle " + cycle
                 + " of " + RESUME_CYCLES + " (the leave, not the resume, is at fault): " + leave
                 + " " + ScriptedIme.inputMethodState());
@@ -371,6 +378,14 @@ public class J30FastKeyDockJourney extends SharedAppDockerJourneyTest {
             visible[0] = insets != null && insets.isVisible(WindowInsets.Type.ime());
         });
         return visible[0];
+    }
+
+    private void awaitFrames(int frames) throws Exception {
+        for (int i = 0; i < frames; i++) {
+            CountDownLatch frame = new CountDownLatch(1);
+            scenario.onActivity(activity -> activity.getWindow().getDecorView().postOnAnimation(frame::countDown));
+            assertTrue("no frame was drawn after resume", frame.await(10, TimeUnit.SECONDS));
+        }
     }
 
     private void awaitWindowFocus(String when) {
