@@ -767,11 +767,16 @@ jobs:
       - name: Checkout group verifier
         uses: actions/checkout@v6
 
-      - name: Download this run's complete group verdicts
+      # "Re-run failed jobs" only re-executes the failed groups; groups that
+      # passed earlier keep their verdict artifact from a previous attempt of
+      # this same run. Download every attempt; the verifier keeps, per group,
+      # the latest passing verdict on this exact head and run (attempt <= now).
+      - name: Download this run's complete group verdicts (every attempt)
         uses: actions/download-artifact@v6
         with:
-          pattern: pocketshell-group-verdict-*-${{ github.run_id }}-${{ github.run_attempt }}
+          pattern: pocketshell-group-verdict-*-${{ github.run_id }}-*
           path: build/packaged-verdicts
+          merge-multiple: false
 
       - name: Reject missing, stale, duplicate or incomplete groups
         run: python3 scripts/ci/packaged_groups.py verify build/packaged-verdicts

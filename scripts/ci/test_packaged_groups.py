@@ -27,33 +27,129 @@ class PackagedGroupsTest(unittest.TestCase):
         vaults = next(group for group in self.groups.GROUPS.values() if "key_vault" in group)
         self.assertEqual(("key_vault", "signed_upgrade"), vaults[-2:])
 
-    def test_aggregate_rejects_missing_stale_duplicate_or_incomplete_group(self):
+    def write_verdict(self, root, group, attempt, **overrides):
+        row = {"group": group, "head": "abc", "run": "12", "attempt": str(attempt),
+               "lanes": list(self.groups.GROUPS[group]), "status": "passed"}
+        row.update(overrides)
+        name = f"pocketshell-group-verdict-{group}-{row['run']}-{row['attempt']}"
+        target = root / name / "verdict.json"
+        target.parent.mkdir(exist_ok=True)
+        target.write_text(json.dumps(row))
+        return target
+
+    def test_aggregate_accepts_complete_current_attempt(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for group, lanes in self.groups.GROUPS.items():
-                target = root / group / "verdict.json"
-                target.parent.mkdir()
-                target.write_text(json.dumps({"group": group, "head": "abc", "run": "12", "attempt": "3",
-                                              "lanes": list(lanes), "status": "passed"}))
-            self.groups.verify(root, "abc", "12", "3")
-            target = root / "baseline/verdict.json"
-            original = target.read_text()
-            for field, bad in (("head", "old"), ("run", "11"), ("attempt", "2"),
-                               ("status", "failed"), ("lanes", [])):
-                row = json.loads(original)
-                row[field] = bad
-                target.write_text(json.dumps(row))
-                with self.assertRaises(ValueError):
-                    self.groups.verify(root, "abc", "12", "3")
-            target.unlink()
-            with self.assertRaises(ValueError):
-                self.groups.verify(root, "abc", "12", "3")
+            for group in self.groups.GROUPS:
+                self.write_verdict(root, group, 3)
+            self.assertEqual({group: 3 for group in self.groups.GROUPS},
+                             self.groups.verify(root, "abc", "12", "3"))
 
-            target.write_text(original)
-            (root / "duplicate").mkdir()
-            (root / "duplicate/verdict.json").write_text(original)
+    def test_rerun_of_one_failed_group_counts_earlier_passing_attempts(self):
+        # Run 47563821499: attempt 1 passed baseline/composer/vaults and flaked
+        # mobile; "Re-run failed jobs" re-ran only mobile as attempt 2.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for group in ("baseline", "composer", "vaults"):
+                self.write_verdict(root, group, 1)
+            self.write_verdict(root, "mobile", 2)
+            self.assertEqual({"baseline": 1, "composer": 1, "mobile": 2, "vaults": 1},
+                             self.groups.verify(root, "abc", "12", "2"))
+
+    def test_full_rerun_keeps_latest_passing_attempt_per_group(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for group in self.groups.GROUPS:
+                self.write_verdict(root, group, 1)
+                self.write_verdict(root, group, 2)
+            self.assertEqual({group: 2 for group in self.groups.GROUPS},
+                             self.groups.verify(root, "abc", "12", "3"))
+
+    def test_rerun_still_requires_every_group(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for group in ("baseline", "composer", "vaults"):
+                self.write_verdict(root, group, 1)
+            # The failed mobile group never wrote a verdict on attempt 1 and
+            # produced none on attempt 2 either: it must not be skipped.
+            with self.assertRaisesRegex(ValueError, r"missing packaged groups: \['mobile'\]"):
+                self.groups.verify(root, "abc", "12", "2")
+
+    def test_aggregate_rejects_stale_head_other_run_failed_or_incomplete_verdict(self):
+        cases = {
+            "stale head": {"head": "old"},
+            "other run": {"run": "11"},
+            "failed": {"status": "failed"},
+            "incomplete lanes": {"lanes": []},
+            "future attempt": {"attempt": "4"},
+            "zero attempt": {"attempt": "0"},
+            "non-numeric attempt": {"attempt": "x"},
+            "extra field": {"skipped": ["smoke"]},
+        }
+        for label, overrides in cases.items():
+            for attempt in (1, 3):
+                with self.subTest(case=label, attempt=attempt), tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    for group in self.groups.GROUPS:
+                        self.write_verdict(root, group, 3 if group != "baseline" else attempt)
+                    if "attempt" not in overrides:
+                        # Same artifact slot, poisoned content.
+                        self.write_verdict(root, "baseline", attempt, **overrides)
+                    else:
+                        self.write_verdict(root, "baseline", overrides["attempt"],
+                                           **{k: v for k, v in overrides.items() if k != "attempt"})
+                    with self.assertRaises(ValueError):
+                        self.groups.verify(root, "abc", "12", "3")
+
+    def test_stale_failure_cannot_hide_behind_a_passing_attempt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for group in self.groups.GROUPS:
+                self.write_verdict(root, group, 2)
+            self.write_verdict(root, "mobile", 1, head="old")
             with self.assertRaises(ValueError):
+                self.groups.verify(root, "abc", "12", "2")
+
+    def test_aggregate_rejects_missing_unknown_duplicate_or_misplaced_verdict(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for group in self.groups.GROUPS:
+                self.write_verdict(root, group, 3)
+            target = root / "pocketshell-group-verdict-baseline-12-3/verdict.json"
+            original = target.read_text()
+            target.unlink()
+            with self.assertRaisesRegex(ValueError, "missing packaged groups"):
                 self.groups.verify(root, "abc", "12", "3")
+            target.write_text(original)
+
+            # Same group and attempt twice (e.g. copied artifact) is a duplicate.
+            (root / "nested/pocketshell-group-verdict-baseline-12-3").mkdir(parents=True)
+            (root / "nested/pocketshell-group-verdict-baseline-12-3/verdict.json").write_text(original)
+            with self.assertRaisesRegex(ValueError, "duplicate"):
+                self.groups.verify(root, "abc", "12", "3")
+            shutil.rmtree(root / "nested")
+
+            # A verdict outside its own artifact directory is refused.
+            (root / "loose").mkdir()
+            (root / "loose/verdict.json").write_text(original)
+            with self.assertRaisesRegex(ValueError, "outside its own artifact"):
+                self.groups.verify(root, "abc", "12", "3")
+            shutil.rmtree(root / "loose")
+
+            # A verdict relabelled into another attempt's artifact is refused.
+            relabelled = root / "pocketshell-group-verdict-baseline-12-2"
+            relabelled.mkdir()
+            (relabelled / "verdict.json").write_text(original)
+            with self.assertRaisesRegex(ValueError, "outside its own artifact"):
+                self.groups.verify(root, "abc", "12", "3")
+            shutil.rmtree(relabelled)
+
+            unknown = self.write_verdict(root, "baseline", 2)
+            unknown.write_text(json.dumps(dict(json.loads(unknown.read_text()), group="extra")))
+            with self.assertRaisesRegex(ValueError, "unknown packaged group"):
+                self.groups.verify(root, "abc", "12", "3")
+            shutil.rmtree(unknown.parent)
+            self.groups.verify(root, "abc", "12", "3")
 
     def test_real_dispatcher_runs_only_its_complete_group_and_propagates_failure(self):
         runner_names = {
@@ -117,6 +213,13 @@ esac
         self.assertIn("if: always()", aggregate)
         self.assertIn('test "$SOURCE_RESULT" = success && test "$PACKAGED_RESULT" = success', aggregate)
         self.assertIn("packaged_groups.py verify build/packaged-verdicts", aggregate)
+        # Reruns keep earlier-attempt verdicts of this run: download every attempt
+        # of this run id (never other runs) into per-artifact directories.
+        self.assertIn("pattern: pocketshell-group-verdict-*-${{ github.run_id }}-*\n", aggregate)
+        self.assertIn("merge-multiple: false", aggregate)
+        self.assertNotIn("${{ github.run_attempt }}", aggregate)
+        upload = workflow.split("      - name: Upload complete group verdict\n", 1)[1].split("\n  web-and-android:", 1)[0]
+        self.assertIn("name: pocketshell-group-verdict-${{ matrix.group }}-${{ github.run_id }}-${{ github.run_attempt }}", upload)
 
     def test_exact_report_guard_checks_every_assigned_lane_and_no_other_group(self):
         workflow = (ROOT / ".github/workflows/js-first-rewrite.yml").read_text()

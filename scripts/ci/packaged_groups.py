@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Disjoint APK jobs and same-run, complete-group aggregation. No skipped lanes."""
+"""Disjoint APK jobs and same-run/same-head, complete-group aggregation across rerun attempts. No skipped lanes."""
 import argparse
 import json
 import os
@@ -21,20 +21,43 @@ def lanes(group):
     return GROUPS[group]
 
 
+ARTIFACT_PREFIX = "pocketshell-group-verdict-"
+
+
 def verify(root, head, run, attempt):
-    seen = set()
-    for path in Path(root).rglob("verdict.json"):
+    """Accept, per group, the latest passing verdict of this exact run and head.
+
+    "Re-run failed jobs" only re-executes the failed matrix jobs, so the groups
+    that already passed keep their verdict from an earlier attempt of the same
+    run. Those verdicts still count, but only when they were produced on the
+    exact same head SHA and run id, by an attempt no later than the current one,
+    and their artifact directory matches the recorded group/run/attempt. Any
+    failed, foreign, stale, malformed or duplicate verdict fails closed, and
+    every group must be covered: no lane may be skipped.
+    """
+    current = int(attempt)
+    latest = {}
+    for path in sorted(Path(root).rglob("verdict.json")):
         row = json.loads(path.read_text())
         group = row.get("group")
-        if group not in GROUPS or group in seen:
-            raise ValueError(f"unknown or duplicate group: {group}")
-        expected = {"group": group, "head": head, "run": run, "attempt": attempt,
+        if group not in GROUPS:
+            raise ValueError(f"unknown packaged group: {group}")
+        row_attempt = row.get("attempt")
+        if not isinstance(row_attempt, str) or not row_attempt.isdigit() or not 1 <= int(row_attempt) <= current:
+            raise ValueError(f"group verdict from an invalid or future attempt: {path}")
+        expected = {"group": group, "head": head, "run": run, "attempt": row_attempt,
                     "status": "passed", "lanes": list(GROUPS[group])}
         if row != expected:
-            raise ValueError(f"incomplete or stale group verdict: {path}")
-        seen.add(group)
-    if seen != set(GROUPS):
-        raise ValueError(f"missing packaged groups: {sorted(set(GROUPS) - seen)}")
+            raise ValueError(f"failed, incomplete, foreign or stale group verdict: {path}")
+        if path.parent.name != f"{ARTIFACT_PREFIX}{group}-{run}-{row_attempt}":
+            raise ValueError(f"group verdict outside its own artifact: {path}")
+        number = int(row_attempt)
+        if group in latest and number in latest[group]:
+            raise ValueError(f"duplicate group verdict: {group} attempt {number}")
+        latest.setdefault(group, set()).add(number)
+    if set(latest) != set(GROUPS):
+        raise ValueError(f"missing packaged groups: {sorted(set(GROUPS) - set(latest))}")
+    return {group: max(attempts) for group, attempts in sorted(latest.items())}
 
 
 def main():
@@ -47,8 +70,9 @@ def main():
         return
     head, run, attempt = (os.environ[key] for key in ("GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"))
     if args.command == "verify":
-        verify(Path(args.group_or_root), head, run, attempt)
-        print("PASS: every packaged group completed on this exact head/run/attempt")
+        accepted = verify(Path(args.group_or_root), head, run, attempt)
+        detail = ", ".join(f"{group}@attempt{number}" for group, number in accepted.items())
+        print(f"PASS: every packaged group passed on head {head}, run {run} (attempt <= {attempt}): {detail}")
     else:
         group = args.group_or_root
         row = {"group": group, "head": head, "run": run, "attempt": attempt,
