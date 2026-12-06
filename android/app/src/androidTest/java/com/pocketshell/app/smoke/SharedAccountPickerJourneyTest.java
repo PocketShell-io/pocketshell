@@ -1019,6 +1019,7 @@ public final class SharedAccountPickerJourneyTest {
 
     private void tapDomCenter(String selector) throws Exception {
         scrollIntoView(selector);
+        awaitStableHitTarget(selector);
         JSONObject point = new JSONObject(evalString("(() => {const element = document.querySelector("
                 + JSONObject.quote(selector) + "); if (!element) return JSON.stringify({missing: true});"
                 + "const rect = element.getBoundingClientRect();"
@@ -1041,6 +1042,30 @@ public final class SharedAccountPickerJourneyTest {
         });
         float[] xy = screen.get();
         PhysicalTap.tap(xy[0], xy[1]);
+    }
+
+    /**
+     * The tap point is measured in JS and injected later as a physical tap, so
+     * a layout that is still moving (late fonts, a list that loads in) sends it
+     * to whatever slid under the point (CI run 47583188283: the tap hit P.muted).
+     * Wait until the element's rect is unchanged across several frames and the
+     * element itself is what the page hit-tests at its centre.
+     */
+    private void awaitStableHitTarget(String selector) throws Exception {
+        String probe = "(() => {const e = document.querySelector(" + JSONObject.quote(selector) + "); if (!e) return '';"
+                + "const r = e.getBoundingClientRect(); const h = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);"
+                + "return (h && (e === h || e.contains(h))) ? [r.left, r.top, r.width, r.height].join(',') : '';})()";
+        String previous = null;
+        int stable = 0;
+        long deadline = SystemClock.uptimeMillis() + 10_000;
+        while (SystemClock.uptimeMillis() < deadline) {
+            String now = evalString(probe);
+            stable = !now.isEmpty() && now.equals(previous) ? stable + 1 : 0;
+            if (stable >= 4) return;
+            previous = now;
+            SystemClock.sleep(100);
+        }
+        throw new AssertionError("the tap target never held still under its own centre: " + selector + " last=" + previous);
     }
 
     /** Screenshot readiness targets controls, not the deliberately full-height modal scrim. */
