@@ -221,6 +221,8 @@ jobs:
           tests/scripts/js-first-rewrite-composer-gate-test.sh
           tests/scripts/js-first-rewrite-hotkeys-gate-test.sh
           tests/scripts/shared-app-runner-cleanup-test.sh
+          scripts/check-js-lifecycle-host-evidence.py --self-test
+          python3 tests/scripts/watch-js-lifecycle-host-connections-test.py
           scripts/test-docker-test-hygiene.sh
 
       # services.gradle.org intermittently times out the wrapper download
