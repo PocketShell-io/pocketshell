@@ -474,6 +474,12 @@ export function createMockSshPlugin(options: MockSshOptions): MockSshPlugin {
         forwards: forwards.size,
       };
     },
+    setBackgroundGrace(request) {
+      return {
+        requestId: request.requestId,
+        graceMs: typeof request.graceMs === 'number' ? request.graceMs : 60_000,
+      };
+    },
   };
 
   return {

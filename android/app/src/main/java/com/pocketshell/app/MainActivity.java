@@ -80,6 +80,7 @@ public class MainActivity extends BridgeActivity {
         bridgeBuilder.addWebViewListener(new WebViewListener() {
             @Override
             public void onPageStarted(WebView webView) {
+                lockWebViewTextZoom(webView);
                 pageStarts.incrementAndGet();
             }
         });
@@ -159,7 +160,22 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onResume() {
         super.onResume();
+        if (getBridge() != null) {
+            lockWebViewTextZoom(getBridge().getWebView());
+        }
         scheduleWebViewLayoutRefresh();
+    }
+
+    /**
+     * Keep CSS px locked 1:1 to Android dp instead of multiplying UI chrome and
+     * xterm cells by Android's system fontScale; terminal and editor font sizes
+     * have dedicated in-app settings (8-32px, 0.5px steps on compact).
+     */
+    static void lockWebViewTextZoom(WebView webView) {
+        if (webView == null || webView.getSettings() == null) return;
+        if (webView.getSettings().getTextZoom() != 100) {
+            webView.getSettings().setTextZoom(100);
+        }
     }
 
     @Override
