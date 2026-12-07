@@ -670,13 +670,13 @@ export function createAndroidPlatform(deps: AndroidApiDeps): AndroidPlatform {
       },
       async killSession(connectionId, name, ref) {
         const controller = hub.controllerOf(connectionId);
-        if (!controller) return { ok: false, code: 'kill-failed', error: 'The connection is no longer available.' };
+        if (!controller) return { ok: false, code: 'kill-failed', error: 'The connection is no longer available.', survivors: [] };
         // The shared core owns the host CLI and mutation reconciliation. Its
         // immutable selector remains correct if another client renamed a tab.
         const result = await controller.killSession(ref?.aplexerId || name);
         return result.ok
-          ? { ok: true, code: null, error: null }
-          : { ok: false, code: 'kill-failed', error: result.message };
+          ? { ok: true, code: null, error: null, survivors: [] }
+          : { ok: false, code: 'kill-failed', error: result.message, survivors: [] };
       },
       onCloneProgress: (handler) => { cloneHandlers.add(handler); return () => { cloneHandlers.delete(handler); }; },
     },

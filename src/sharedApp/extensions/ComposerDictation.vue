@@ -148,8 +148,9 @@ function deliver(enter: boolean): void {
   margin: 0;
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
-  font-size: var(--fs-300);
+  gap: var(--sp-1);
+  font-size: var(--fs-200);
+  line-height: var(--lh-200);
   color: var(--fg-secondary);
 }
 .voice-warning {

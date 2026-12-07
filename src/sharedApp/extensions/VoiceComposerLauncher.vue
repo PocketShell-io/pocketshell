@@ -35,27 +35,30 @@ function dictate(): void {
     title="Dictate a prompt"
     @click="dictate"
   >
-    <DictationMicIcon :size="24" />
+    <DictationMicIcon :size="20" />
   </button>
 </template>
 
 <style scoped>
-/* Floats above the composer's toggle in the pane's bottom-right corner (the
-   composer root is the containing block), clear of the terminal's text. */
+/* Sits quietly beside the composer toggle in the bottom-right corner: one
+   48dp touch row instead of stacking a 56dp solid-cyan FAB high over terminal
+   output, while preserving >=48x48dp unobstructed one-tap dictation (#3128). */
 .voice-launcher {
   position: absolute;
-  right: var(--sp-3);
-  bottom: calc(var(--sp-3) + var(--control-h) + var(--sp-3));
-  width: 56px;
-  height: 56px;
+  right: calc(var(--sp-3) + 48px + var(--sp-2));
+  bottom: var(--sp-3);
+  width: 48px;
+  height: 48px;
+  min-width: var(--hit-min);
+  min-height: var(--hit-min);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   padding: 0;
   pointer-events: auto;
-  background: var(--accent);
-  color: var(--on-accent);
-  border: none;
+  background: var(--surface-2);
+  color: var(--accent);
+  border: 1px solid var(--accent-dim);
   border-radius: 50%;
   box-shadow: var(--shadow-card);
   cursor: pointer;

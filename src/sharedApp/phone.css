@@ -26,6 +26,13 @@
   .picker .host-item {
     min-height: 56px;
   }
+  .picker header,
+  .compact-app-bar,
+  .folder-bar {
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
 }
 
 /* Phone width: the header's account button gives way before the screen edge
