@@ -58,10 +58,15 @@ def main() -> int:
     signal.signal(signal.SIGINT, stop)
     with args.output.open("w", encoding="utf-8", buffering=1) as output:
         while not stopping:
+            sampled_before_epoch_ms = time.time_ns() // 1_000_000
+            sockets, error = connections(args.container)
+            # Stamp sampledEpochMs after `docker exec` returns so a sample that
+            # reads /proc/net/tcp after a disconnect never appears timestamped
+            # before it due to container exec latency (~60-120ms).
             sampled_epoch_ms = time.time_ns() // 1_000_000
             sampled_monotonic_ns = time.monotonic_ns()
-            sockets, error = connections(args.container)
             output.write(json.dumps({
+                "sampledBeforeEpochMs": sampled_before_epoch_ms,
                 "sampledEpochMs": sampled_epoch_ms,
                 "sampledMonotonicNs": sampled_monotonic_ns,
                 "establishedSshConnections": sockets,

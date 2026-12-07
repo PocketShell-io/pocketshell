@@ -39,6 +39,7 @@ MARKER_PHASES = {
 MAX_NATIVE_CLOSE_COMPLETION_LAG_MS = 2_000
 MAX_HOST_SOCKET_CLOSE_LAG_AFTER_NATIVE_MS = 8_000
 MAX_FINAL_NATIVE_CLOSE_MS = 2_000
+FINAL_CLOSE_CLOCK_JITTER_MS = 250
 MIN_HOST_ZERO_SOCKET_STABILITY_MS = 1_000
 MIN_SCREENSHOT_OCR_CONFIDENCE = 75.0
 MIN_SCREENSHOT_MARKER_ACCENT_PIXELS = 4_096
@@ -717,6 +718,14 @@ def _self_test() -> int:
     if final_close["hostSocketCloseLagAfterDisconnectRequestMs"] != 500:
         print("FAIL: final native resource-close timeline did not use the first host zero-socket sample", file=sys.stderr)
         return 1
+    jitter_boundary_samples = [
+        sample(63_992, 0) if row["sampledEpochMs"] == 64_000 else row
+        for row in good_samples
+    ]
+    jitter_close = validate_final_native_resource_close(native_resource_close, jitter_boundary_samples, epoch_offset)
+    if jitter_close["hostSocketCloseLagAfterDisconnectRequestMs"] != -8:
+        print("FAIL: final native resource-close timeline did not tolerate boundary clock-offset jitter", file=sys.stderr)
+        return 1
     print("ok [native close] physical SSH, PTY, SFTP, forward and worker closure is joined to the Docker socket timeline")
     final_close_mutations = [
         ("native channel leak rejected", {**native_resource_close, "snapshot": {**native_resource_close["snapshot"], "ptys": 1}}, good_samples),
@@ -738,12 +747,22 @@ def _self_test() -> int:
             if row["sampledEpochMs"] == 65_000 else row
             for row in good_samples
         ]),
+        ("early socket drop outside clock-jitter guard rejected", native_resource_close, [
+            sample(63_600, 0) if row["sampledEpochMs"] == 63_600 else row
+            for row in good_samples
+        ]),
+        ("socket reopening after jitter-window close rejected", native_resource_close, [
+            sample(63_992, 0) if row["sampledEpochMs"] == 64_000 else (
+                sample(64_500, 1, "01001EAC:ADF0") if row["sampledEpochMs"] == 64_500 else row
+            )
+            for row in good_samples
+        ]),
     ]
     for index, (label, altered_close, altered_samples) in enumerate(final_close_mutations, 1):
         try:
             validate_final_native_resource_close(altered_close, altered_samples, epoch_offset)
         except EvidenceFailure:
-            print(f"ok [native close {index}/5] {label}")
+            print(f"ok [native close {index}/{len(final_close_mutations)}] {label}")
         else:
             print(f"FAIL: final native close mutation probe {index}: {label}", file=sys.stderr)
             return 1
@@ -1547,14 +1566,18 @@ def validate_final_native_resource_close(
             "lifecycleSocketIds": {_socket_identity(row) for row in nonloopback},
         })
 
-    before = [row for row in normalized if host_request_epoch - 2_000 <= row["sampledEpochMs"] <= host_request_epoch]
+    # Leave a small clock-domain guard band (matching the 250ms guard used on
+    # other lifecycle boundaries) so device-to-host offset RTT/drift cannot
+    # misclassify a post-disconnect zero-socket sample as preceding disconnect.
+    before_cutoff = host_request_epoch - FINAL_CLOSE_CLOCK_JITTER_MS
+    before = [row for row in normalized if host_request_epoch - 2_000 <= row["sampledEpochMs"] <= before_cutoff]
     if not before or any(row["lifecycleCount"] != 1 for row in before):
         raise EvidenceFailure("Docker must show exactly one established app SSH socket immediately before disconnect")
     socket_identity = next(iter(before[-1]["lifecycleSocketIds"]))
     if not socket_identity or any(row["lifecycleSocketIds"] != {socket_identity} for row in before):
         raise EvidenceFailure("the final close must target one stable Docker SSH socket identity")
 
-    after = [row for row in normalized if row["sampledEpochMs"] >= host_request_epoch]
+    after = [row for row in normalized if row["sampledEpochMs"] > before_cutoff]
     gone_at: int | None = None
     zero_samples: list[dict[str, Any]] = []
     for row in after:
@@ -1569,7 +1592,7 @@ def validate_final_native_resource_close(
     if gone_at is None:
         raise EvidenceFailure("Docker still observes the app SSH socket after the packaged disconnect")
     close_lag = gone_at - host_request_epoch
-    if close_lag < 0 or close_lag > MAX_HOST_SOCKET_CLOSE_LAG_AFTER_NATIVE_MS:
+    if close_lag < -FINAL_CLOSE_CLOCK_JITTER_MS or close_lag > MAX_HOST_SOCKET_CLOSE_LAG_AFTER_NATIVE_MS:
         raise EvidenceFailure(
             f"Docker SSH socket remained established {close_lag}ms after disconnect request "
             f"(limit {MAX_HOST_SOCKET_CLOSE_LAG_AFTER_NATIVE_MS}ms)"
