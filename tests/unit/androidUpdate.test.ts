@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { ReleaseFetch } from '@pocketshell/core';
 import {
@@ -165,5 +167,19 @@ describe('Android GitHub APK update check', () => {
     const update = createAndroidUpdateCapability({ readAppInfo: previewInstall('0.6.0-rc2'), fetcher: listFetcher([]) });
     expect(platform(update).api.update).toBe(update);
     expect(platform().api.update).toBeUndefined();
+  });
+
+  it('docks the update banner at the bottom edge at every width so it never covers the header', () => {
+    // CSS ?raw imports are empty under vitest's CSS handling; read the file itself.
+    const css = readFileSync(path.resolve(process.cwd(), 'src/sharedApp/phone.css'), 'utf8');
+    const start = css.indexOf('#app .update-strip {');
+    const phoneQuery = css.indexOf('@media (max-width: 599px)', start);
+    expect(start).toBeGreaterThan(-1);
+    expect(phoneQuery).toBeGreaterThan(start);
+    // The unconditional rule (outside any media query) moves core's top-centre strip to the bottom.
+    const base = css.slice(start, phoneQuery);
+    expect(base).toMatch(/top:\s*auto/);
+    expect(base).toMatch(/bottom:\s*calc\(var\(--sp-3\)/);
+    expect(css.slice(0, start).lastIndexOf('@media')).toBeLessThan(css.slice(0, start).lastIndexOf('}'));
   });
 });
