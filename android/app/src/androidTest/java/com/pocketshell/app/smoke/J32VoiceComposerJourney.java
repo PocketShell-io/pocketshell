@@ -240,8 +240,8 @@ public class J32VoiceComposerJourney extends SharedAppDockerJourneyTest {
         openFolder(folder);
         awaitJsTrue(tabExpression(folder));
         selectTab(folder);
-        awaitJsTrue("[...document.querySelectorAll('.folder-bar button.tab')].some((n)=>n.textContent.includes("
-                + JSONObject.quote(folder) + ") && (n.classList.contains('active') || n.getAttribute('aria-selected')==='true'))");
+        awaitJsTrue("[...document.querySelectorAll('.folder-bar button.tab')].some((n)=>(n.textContent.includes("
+                + JSONObject.quote(folder) + ") || (n.title||'').includes(" + JSONObject.quote(folder) + ")) && (n.classList.contains('active') || n.getAttribute('aria-selected')==='true'))");
         // The pane shows a prompt, or the reader an earlier test of this run started (and filled).
         awaitJsTrue(VISIBLE_TERMINAL + ".includes('$') || " + VISIBLE_TERMINAL + ".includes('PS3128_READY') || "
                 + VISIBLE_TERMINAL + ".includes('PS3128_FILL')");
