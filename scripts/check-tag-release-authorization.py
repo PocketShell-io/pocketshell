@@ -20,11 +20,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
 import tempfile
-from pathlib import Path
+import textwrap
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
 
@@ -40,7 +42,7 @@ JOURNEY_CHECKER = "scripts/check-js-journey-results.py"
 JOURNEY_MANIFEST = ROOT / "scripts/js-journey-class-manifest.json"
 PUBLISH_WORKFLOW = ROOT / ".github/workflows/publish-release.yml"
 LEGACY_BUILD_WORKFLOW = ROOT / ".github/workflows/build.yml"
-EXPECTED_SELF_TESTS = 56
+EXPECTED_SELF_TESTS = 59
 SHA_PATTERN = re.compile(r"[0-9a-f]{40}")
 TAG_PATTERN = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
 
@@ -307,7 +309,7 @@ def validate_workflow_wiring(workflow: str, legacy_build: str) -> None:
         raise GateFailure("publish job must make an authenticated exact-tag release-absence lookup")
     release_step = publish_steps[release_index][1]
     if (
-        'gh release create "$RELEASE_TAG" release-assets/*.apk' not in release_step
+        'gh release create "$RELEASE_TAG" ' not in release_step
         or "--repo PocketShell-io/pocketshell" not in release_step
         or "--verify-tag" not in release_step
         or '--target "$RELEASE_SHA"' not in release_step
@@ -653,6 +655,72 @@ def _newest_failed_run_probe(sha: str, summary: str) -> None:
     validate_release_run(run, job, summary, sha)
 
 
+def check_release_apk_attachment(workflow: str, *, missing_variant: str | None = None) -> None:
+    """Run the actual release step against the artifact's extracted layout."""
+    build_steps = dict(_job_step_blocks(workflow, "build"))
+    publish_steps = dict(_job_step_blocks(workflow, "publish"))
+    upload = re.search(
+        r"(?m)^          path: \|\n((?: {12}\S[^\n]*\n?)+)",
+        build_steps["Upload validated APKs for the publish job"],
+    )
+    download = re.search(
+        r"(?m)^          path: (\S+)$",
+        publish_steps["Download APKs from this exact workflow run"],
+    )
+    release = re.search(
+        r"(?ms)^        run: \|\n((?:^ {10}[^\n]*\n?|^\n)+)",
+        publish_steps["Create GitHub Release (create-only)"],
+    )
+    if upload is None or download is None or release is None:
+        raise GateFailure("could not read APK upload paths, download path, and release command")
+
+    version = "0.6.0"
+    upload_paths = [
+        PurePosixPath(line.strip().replace("${{ steps.version.outputs.name }}", version))
+        for line in upload[1].splitlines()
+    ]
+    filenames = {f"pocketshell-{version}-debug.apk", f"pocketshell-{version}-release.apk"}
+    if len(upload_paths) != 2 or {path.name for path in upload_paths} != filenames:
+        raise GateFailure("build must upload exactly the versioned debug and release APKs")
+    # upload-artifact preserves paths relative to their common parent.
+    artifact_root = posixpath.commonpath([path.parent for path in upload_paths])
+    extracted_paths = [
+        PurePosixPath(download[1]) / path.relative_to(artifact_root) for path in upload_paths
+    ]
+    tag = f"v{version}"
+    sha = "a" * 40
+    expected_args = [
+        "release", "create", tag, *sorted(str(path) for path in extracted_paths),
+        "--repo", REPOSITORY, "--verify-tag", "--target", sha, "--title", tag, "--generate-notes",
+    ]
+    script = """gh() { printf '%s\\n' "$@" >> gh-args; }
+""" + textwrap.dedent(release[1])
+    env = {**os.environ, "RELEASE_TAG": tag, "RELEASE_SHA": sha}
+    env.pop("BASH_ENV", None)
+    with tempfile.TemporaryDirectory() as temp_dir:
+        fixture = Path(temp_dir)
+        for path in extracted_paths:
+            if missing_variant and path.name.endswith(f"-{missing_variant}.apk"):
+                continue
+            apk = fixture / path
+            apk.parent.mkdir(parents=True, exist_ok=True)
+            apk.write_bytes(b"APK fixture")
+        result = subprocess.run(
+            ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-s"],
+            cwd=fixture,
+            env=env,
+            input=script,
+            capture_output=True,
+            text=True,
+        )
+        args_file = fixture / "gh-args"
+        if missing_variant:
+            if result.returncode == 0 or args_file.exists():
+                raise GateFailure(f"release creation must stop when the {missing_variant} APK is missing")
+        elif result.returncode or not args_file.exists() or args_file.read_text().splitlines() != expected_args:
+            raise GateFailure("gh release create must receive both APKs at their extracted artifact paths")
+
+
 def self_test() -> int:
     sha = "a" * 40
     good_run = _synthetic_run(sha)
@@ -884,11 +952,26 @@ def self_test() -> int:
             False,
         ),
         (
+            "release create receives both APKs at the extracted artifact paths",
+            lambda: check_release_apk_attachment(workflow),
+            True,
+        ),
+        (
+            "missing debug APK blocks before release create",
+            lambda: check_release_apk_attachment(workflow, missing_variant="debug"),
+            True,
+        ),
+        (
+            "missing release APK blocks before release create",
+            lambda: check_release_apk_attachment(workflow, missing_variant="release"),
+            True,
+        ),
+        (
             "release create using a caller-selected tag instead of authorized tag blocks",
             lambda: validate_workflow_wiring(
                 workflow.replace(
-                    'gh release create "$RELEASE_TAG" release-assets/*.apk',
-                    'gh release create "$GITHUB_REF_NAME" release-assets/*.apk',
+                    'gh release create "$RELEASE_TAG"',
+                    'gh release create "$GITHUB_REF_NAME"',
                     1,
                 ),
                 legacy_build,
@@ -903,7 +986,7 @@ def self_test() -> int:
         (
             "update-capable action instead of create-only command blocks",
             lambda: validate_workflow_wiring(
-                workflow.replace('gh release create "$RELEASE_TAG" release-assets/*.apk', "uses: softprops/action-gh-release@v3", 1),
+                workflow.replace('gh release create "$RELEASE_TAG"', "uses: softprops/action-gh-release@v3", 1),
                 legacy_build,
             ),
             False,
