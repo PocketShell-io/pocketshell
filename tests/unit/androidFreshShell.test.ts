@@ -47,4 +47,39 @@ describe('Android fresh server terminal adapters', () => {
     expect(f.native.execs.some((command) => command.includes('sessions create'))).toBe(false);
     f.platform.dispose();
   });
+  it('a unique create skips a name an aplexer session in the folder already uses (v0.6.0 "cannot create a new session")', async () => {
+    const folder = '/home/u/git/bots-management';
+    const native = new FakeNative();
+    // The folder's default session is aplexer-backed: no tmux socket knows the
+    // name, so the old tmux-only walk handed back the base and the
+    // attach-or-create CLI returned that open session (`created: false`).
+    native.sessions = [sessionJson('git-bots-management', folder)];
+    const capability = native.capability(); const baseExec = capability.exec;
+    const created: string[] = [];
+    capability.exec = async (options) => {
+      if (options.command.includes('sessions create')) {
+        native.execs.push(options.command);
+        const name = options.command.match(/ -- '([^']+)'$/)?.[1] ?? '';
+        created.push(name);
+        const taken = native.sessions.some((row) => row.tag === name);
+        if (!taken) native.sessions = [...native.sessions, sessionJson(name, folder)];
+        return { ...options, exitCode: 0, stdout: JSON.stringify({ schema: 3, name: `bots-management:${name}`, id: `${name}-id`, created: !taken }), stderr: '', timedOut: false };
+      }
+      return baseExec(options);
+    };
+    const storage = new MemoryStorage(); const hosts = new AndroidHostStore({ storage, readLegacyHosts: async () => [] });
+    hosts.save({ name: 'fixture', hostname: 'host', port: 22, user: 'orin', keyHandleId: '00000000-0000-4000-8000-000000000001' });
+    const trust = createLocalTrustStore(storage); await trust.record('orin@host:22', { kind: 'wire-key', ...HOST_KEY });
+    const platform = createAndroidPlatform({ createController: () => new ConnectionController({ capability: capability as SshCapability, trustStore: trust }), hosts,
+      remoteDirectory: vi.fn(async (_ref, path: string) => (path === '.' ? '/home/u' : path)), backgroundGraceMs: () => 60_000, addHostRoute: '/add' });
+    const connected = await platform.api.ssh.connect({ host: 'host', user: 'orin', hostAlias: 'fixture', port: 22 });
+    if (!connected.ok || !connected.connectionId) throw new Error('fixture failed to connect');
+
+    const result = await platform.api.projects.startSession(connected.connectionId, { folder, namePolicy: 'unique' });
+    expect(result).toMatchObject({ ok: true, sessionName: 'git-bots-management-2', reused: false, aplexerId: 'git-bots-management-2-id' });
+    expect(created).toEqual(['git-bots-management-2']);
+    // The listed base is skipped without a probe; only the candidate is asked of tmux.
+    expect(native.execs.filter((command) => command.includes('__ps_taken')).length).toBe(1);
+    platform.dispose();
+  });
 });

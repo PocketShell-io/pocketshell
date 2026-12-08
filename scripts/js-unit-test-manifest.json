@@ -1103,7 +1103,8 @@
       "suite": "Android fresh server terminal adapters",
       "tests": [
         "creates an ordinary home shell from a canonical POSIX or Windows SFTP directory through the controller",
-        "reuses an existing ordinary shell and never creates one after canonicalization fails"
+        "reuses an existing ordinary shell and never creates one after canonicalization fails",
+        "a unique create skips a name an aplexer session in the folder already uses (v0.6.0 \"cannot create a new session\")"
       ]
     },
     "tests/unit/androidBack.test.ts": {
