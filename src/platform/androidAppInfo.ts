@@ -29,6 +29,22 @@ export function isReleaseInstall(applicationId: string): boolean {
   return applicationId.endsWith('.release');
 }
 
+/**
+ * Which GitHub release feed an install follows: the stable debug package, the
+ * stable release package, or the side-by-side preview package that 0.6.0
+ * release candidates ship as (`pocketshell-<version>-preview.apk`). A
+ * per-worktree test install follows none.
+ */
+export type UpdateChannel = 'debug' | 'release' | 'preview';
+
+export const PREVIEW_APPLICATION_ID = 'com.pocketshell.app.preview';
+
+export function updateChannelFor(applicationId: string): UpdateChannel | null {
+  if (applicationId === PREVIEW_APPLICATION_ID) return 'preview';
+  if (!isCanonicalInstall(applicationId)) return null;
+  return isReleaseInstall(applicationId) ? 'release' : 'debug';
+}
+
 export type AppInfoOutcome =
   | { state: 'resolved'; info: InstalledAppInfo; attempts: number }
   | { state: 'timeout'; info: InstalledAppInfo; attempts: number };

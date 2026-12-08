@@ -24,6 +24,7 @@ import { createAndroidTrustedHosts } from '@/platform/android/trustedHosts';
 import { googleAccountId, googleSync, verifyGoogleAccount } from '@/native/googleSync';
 import { vaultNative } from '@/native/vaultNative';
 import { openExternalUrl } from '@/platform/androidAppInfo';
+import { createAndroidUpdateCapability } from '@/platform/androidUpdate';
 import { createAndroidVault } from '@/vault/androidVault';
 import { requestVaultUnlock, useKeyVault, type KeyVaultPlatform } from '@ui/app/keyVault';
 import {
@@ -182,6 +183,9 @@ export const androidPlatform = createAndroidPlatform({
   gatewayPairings: { ...gatewayPairings, validateTrusted: trustedHosts.validatePairing },
   gateway: createAndroidGatewayDirectory({ native: nativeGatewayPairing, account: googleSync, keys: sshKeyVault, hosts: androidHosts }),
   vault: androidVault,
+  // GitHub release check + APK download (#2531's 0.5.x feature, lost in the
+  // JS-first rewrite until this seam was supplied).
+  update: createAndroidUpdateCapability(),
 });
 
 export type { HostKeyTrustPin };
