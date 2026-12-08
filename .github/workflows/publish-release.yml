@@ -282,12 +282,25 @@ jobs:
         run: scripts/check-release-absence.py --release-tag "$RELEASE_TAG"
 
       - name: Create GitHub Release (create-only)
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.authorize.outputs.release_tag }}
           RELEASE_SHA: ${{ needs.authorize.outputs.release_sha }}
         run: |
-          gh release create "$RELEASE_TAG" release-assets/*.apk \
+          version_name="${RELEASE_TAG#v}"
+          # The artifact preserves the debug/ and release/ directories.
+          apks=(
+            "release-assets/debug/pocketshell-${version_name}-debug.apk"
+            "release-assets/release/pocketshell-${version_name}-release.apk"
+          )
+          for apk in "${apks[@]}"; do
+            if [[ ! -f "$apk" || ! -s "$apk" ]]; then
+              echo "Missing or empty validated APK: $apk" >&2
+              exit 1
+            fi
+          done
+          gh release create "$RELEASE_TAG" "${apks[@]}" \
             --repo PocketShell-io/pocketshell \
             --verify-tag \
             --target "$RELEASE_SHA" \

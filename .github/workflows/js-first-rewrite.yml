@@ -141,6 +141,9 @@ jobs:
       - name: Check CI watcher required-check defaults
         run: python3 scripts/watch-ci.py --self-test
 
+      - name: Check release authorization and APK attachment
+        run: scripts/check-tag-release-authorization.py --self-test
+
       - name: Check Actions minutes accounting
         run: python3 -m unittest discover -s scripts/ci -p 'test_actions_minutes.py' -v
 
