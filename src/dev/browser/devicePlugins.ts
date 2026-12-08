@@ -117,7 +117,18 @@ export function createKeyboardSimulation(
 export function createAppPlugin(
   bridge: () => FakeNativeBridge,
   doc: Pick<Document, 'addEventListener' | 'hidden'>,
+  /**
+   * Identity overrides (`?devAppId=` / `?devAppVersion=`): pose as an install
+   * on a release channel, e.g. `com.pocketshell.app.preview`, to exercise the
+   * GitHub update check in the browser.
+   */
+  info: { id?: string; version?: string } = {},
 ): DevPlugin & { back(): number } {
+  const appInfo = {
+    ...DEV_APP_INFO,
+    ...(info.id ? { id: info.id } : {}),
+    ...(info.version ? { version: info.version } : {}),
+  };
   doc.addEventListener('visibilitychange', () => {
     const isActive = !doc.hidden;
     bridge().emit('App', 'appStateChange', { isActive });
@@ -125,7 +136,7 @@ export function createAppPlugin(
   });
   return {
     methods: {
-      getInfo: () => ({ ...DEV_APP_INFO }),
+      getInfo: () => ({ ...appInfo }),
       getState: () => ({ isActive: !doc.hidden }),
       getLaunchUrl: () => ({ url: '' }),
       exitApp: () => {

@@ -1083,6 +1083,20 @@
         "declares app.desktopChrome === false so the shared Settings hides desktop-only controls and copy"
       ]
     },
+    "tests/unit/androidUpdate.test.ts": {
+      "suite": "Android GitHub APK update check",
+      "tests": [
+        "maps each install to its release channel and gives test installs none",
+        "orders preview versions rc-aware and ranks a dev build as the rc it was built on",
+        "picks the newest non-draft release that carries a preview APK",
+        "offers a newer preview APK to a preview install, reading the list that includes pre-releases",
+        "reads up to date when the preview install already has the newest rc, even as a later dev build",
+        "keeps every preview-channel failure a visible reason, never a silent up to date",
+        "answers a per-worktree test install without touching the network",
+        "re-checks on return to the foreground only once the last check is six hours old",
+        "hands the update capability to the shared app so its banner and Settings \u2192 Updates render on Android"
+      ]
+    },
     "tests/unit/androidFreshShell.test.ts": {
       "suite": "Android fresh server terminal adapters",
       "tests": [

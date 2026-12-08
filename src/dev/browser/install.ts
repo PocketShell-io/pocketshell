@@ -68,7 +68,10 @@ function install(): void {
 
   const pick = browserFilePicker(document);
   const keyboard = createKeyboardSimulation(bridgeRef, document);
-  const app = createAppPlugin(bridgeRef, document);
+  const app = createAppPlugin(bridgeRef, document, {
+    id: params.get('devAppId') ?? undefined,
+    version: params.get('devAppVersion') ?? undefined,
+  });
   const documents = createDocumentPlugin({ bridge: bridgeRef, pick, save: browserFileSaver(document) });
   const crashes = createCrashReportStore(config.mode === 'mock'
     ? ['java.lang.IllegalStateException: sample crash report from browser dev mode\n\tat com.pocketshell.app.Dev.run(Dev.java:1)']

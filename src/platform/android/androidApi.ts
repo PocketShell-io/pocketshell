@@ -182,6 +182,12 @@ export interface AndroidApiDeps {
    * for a key. Absent, or an account without a vault: the phone's key flow.
    */
   vault?: Pick<AndroidVault, 'credentialFor'>;
+  /**
+   * The GitHub release check and APK download handoff (platform/androidUpdate).
+   * Present, core's update banner and Settings → Updates group render; absent
+   * (unit tests), every update surface stays hidden over the seam.
+   */
+  update?: PocketShellApi['update'];
 }
 
 export interface AndroidPlatform {
@@ -452,6 +458,7 @@ export function createAndroidPlatform(deps: AndroidApiDeps): AndroidPlatform {
 
   const api: PocketShellApi = {
     ...(deps.gateway ? { gateway: deps.gateway } : {}),
+    ...(deps.update ? { update: deps.update } : {}),
     ssh: {
       async listConfigHosts() {
         return deps.hosts.list();

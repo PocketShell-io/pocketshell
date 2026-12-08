@@ -15,6 +15,8 @@ import { createSharedAppRouter } from './router';
 import { provideKeyVault } from '@ui/app/keyVault';
 import { useSyncStore } from '@ui/app/stores/sync';
 import { useSettingsStore } from '@ui/app/stores/settings';
+import { useUpdateStore } from '@ui/app/stores/update';
+import { bindUpdateRecheck } from './updateRecheck';
 import { backgroundHold } from '@/native/backgroundHold';
 import { googleSync } from '@/native/googleSync';
 import { bindAndroidAuthLoss } from '@/platform/android/authLoss';
@@ -84,6 +86,17 @@ export function mountSharedApp(target: string | Element): void {
   app.onUnmount(watch(() => settings.backgroundGraceMs, (graceMs) => {
     void backgroundHold.setGrace(graceMs).catch((error: unknown) => recordDiagError('error', error));
   }, { immediate: true }));
+  // App updates: AppRoot checks GitHub releases at launch; returning to the
+  // app re-checks once that answer is six hours old (the 0.5.x cadence).
+  const updates = useUpdateStore(pinia);
+  app.onUnmount(bindUpdateRecheck({
+    onActiveChange: (handler) => {
+      const pending = CapacitorApp.addListener('appStateChange', ({ isActive }) => handler(isActive));
+      return () => void pending.then((listener) => listener.remove());
+    },
+    check: () => updates.check(),
+    isChecking: () => updates.status === 'checking',
+  }));
   app.mount(target);
 
   // Android Back: the shared app consumes it (top layer, subview, workspace,
