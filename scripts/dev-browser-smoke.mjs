@@ -402,7 +402,7 @@ async function mockJourneys(browser, base, smoke) {
       const rect = (element) => {
         if (!element) return null;
         const r = element.getBoundingClientRect();
-        return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, height: r.height };
+        return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, width: r.width, height: r.height };
       };
       const area = document.querySelector('.terminal-area');
       const slot = [...document.querySelectorAll('.terminal-slot')].find((element) => element.offsetParent !== null);
@@ -412,6 +412,12 @@ async function mockJourneys(browser, base, smoke) {
       const cells = dockElement ? [...dockElement.querySelectorAll('button')].map((button) => ({
         id: button.dataset.keyId, width: button.getBoundingClientRect().width, height: button.getBoundingClientRect().height,
       })) : [];
+      const launchers = ['button.rail', '[data-testid="voice-composer-launcher"]'].map((selector) => {
+        const button = layer?.querySelector(selector);
+        const box = rect(button);
+        const hit = box && document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+        return { selector, box, hitsCenter: !!hit && button.contains(hit) };
+      });
       return {
         width: innerWidth,
         dock: rect(dockElement),
@@ -419,38 +425,49 @@ async function mockJourneys(browser, base, smoke) {
         scrollable: dockElement ? dockElement.scrollWidth > dockElement.clientWidth + 1
           || ['auto', 'scroll'].includes(getComputedStyle(dockElement).overflowX) : null,
         slot: rect(slot),
+        screen: rect(slot?.querySelector('.xterm-screen')),
         area: rect(area),
+        launchers,
         layerTop: style ? parseFloat(style.top) : null,
         layerBottom: style ? parseFloat(style.bottom) : null,
       };
     });
     const results = {};
     try {
-      // Phone width: the dock is the terminal area's bottom row; the terminal
-      // ends at its top edge and the prompt layer stops above it.
+      // The dock is the bottom row. The terminal stops above the separate
+      // launcher row, which holds both touch targets without covering cells.
       // #3158 round 6: six fixed cells of at least 48px that never scroll, at
       // the narrowest phone (360) and the Pixel 7a's width (412).
       for (const width of [360, 412]) {
         await sharedPage.setViewportSize({ width, height: PHONE.viewport.height });
         await sharedPage.locator('[data-testid="fast-keys-dock"]').waitFor({ timeout: 10_000 });
+        const close = sharedPage.getByRole('button', { name: 'Close the prompt panel' });
+        if (await close.isVisible()) await close.click();
+        await sharedPage.locator('.composer-dock button.rail').waitFor({ timeout: 10_000 });
         const narrow = await measureDock();
         if (narrow.cells.length !== 6 || narrow.cells.some((cell) => cell.width < 47.5 || cell.height < 47.5) || narrow.scrollable) {
           throw new Error(`${width}: the dock must be six >=48px cells that cannot scroll: ${JSON.stringify(narrow)}`);
         }
+        const { area, dock, slot, screen, launchers, layerTop, layerBottom } = narrow;
+        if (!area || !dock || Math.abs(dock.bottom - area.bottom) > 0.5 || Math.abs(dock.height - 48) > 0.5) {
+          throw new Error(`${width}: the dock must be the terminal area's 48px bottom row: ${JSON.stringify(narrow)}`);
+        }
+        if (!slot || !screen || Math.abs(dock.top - slot.bottom - 48) > 0.5) {
+          throw new Error(`${width}: a mounted composer must reserve a 48px launcher row above the dock: ${JSON.stringify(narrow)}`);
+        }
+        if (!Number.isFinite(layerBottom) || !Number.isFinite(layerTop) || Math.abs(layerBottom - layerTop - 48) > 0.5) {
+          throw new Error(`${width}: the prompt layer must stop at the dock's top edge: ${JSON.stringify(narrow)}`);
+        }
+        const launcherTop = Math.max(slot.bottom, screen.bottom);
+        if (launchers.some(({ box, hitsCenter }) => !box || !hitsCenter || box.width < 47.5 || box.height < 47.5
+          || box.left < dock.left - 0.5 || box.right > dock.right + 0.5
+          || box.top < launcherTop - 0.5 || box.bottom > dock.top + 0.5)) {
+          throw new Error(`${width}: both launchers must be tappable within the row clear of terminal cells: ${JSON.stringify(narrow)}`);
+        }
         await shot(sharedPage, smoke, `shared-dock-phone-${width}`);
         results[`phone${width}`] = narrow;
       }
-      await sharedPage.setViewportSize(PHONE.viewport);
-      await sharedPage.locator('[data-testid="fast-keys-dock"]').waitFor({ timeout: 10_000 });
-      const phone = await measureDock();
-      if (!phone.dock || !phone.slot || Math.abs(phone.slot.bottom - phone.dock.top) > 0.5
-          || Math.abs(phone.dock.bottom - phone.area.bottom) > 0.5 || Math.abs(phone.dock.height - 48) > 0.5) {
-        throw new Error(`phone: the dock must be the terminal area's 48px bottom row: ${JSON.stringify(phone)}`);
-      }
-      if (Math.abs(phone.layerBottom - (phone.layerTop + 48)) > 0.5) {
-        throw new Error(`phone: the prompt layer must stop at the dock's top edge: ${JSON.stringify(phone)}`);
-      }
-      results.phone = phone;
+      results.phone = results.phone412;
       // Wide (desktop) width: no dock, the terminal takes its whole area, and
       // the prompt layer keeps its plain inset -- the layout before #3158.
       await sharedPage.setViewportSize({ width: 1280, height: 800 });
@@ -467,7 +484,7 @@ async function mockJourneys(browser, base, smoke) {
       await shot(sharedPage, smoke, 'shared-dock-wide-1280');
       results.wide = wide;
       writeFileSync(path.join(smoke.artifacts, 'shared-dock-geometry.json'), JSON.stringify(results, null, 2));
-      return `360: 6 cells min ${Math.min(...results.phone360.cells.map((cell) => cell.width)).toFixed(1)}px, 412: min ${Math.min(...results.phone412.cells.map((cell) => cell.width)).toFixed(1)}px, no scroll; phone: dock ${phone.dock.top}-${phone.dock.bottom}; 1280: no dock, terminal to ${wide.slot.bottom} of ${wide.area.bottom}`;
+      return `360: 6 cells min ${Math.min(...results.phone360.cells.map((cell) => cell.width)).toFixed(1)}px, 412: min ${Math.min(...results.phone412.cells.map((cell) => cell.width)).toFixed(1)}px, no scroll and a clear 48px launcher row at both widths; 1280: no dock, terminal to ${wide.slot.bottom} of ${wide.area.bottom}`;
     } finally {
       await sharedPage.setViewportSize(PHONE.viewport);
     }
