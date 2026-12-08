@@ -236,7 +236,7 @@ describe('shared-shell fast-key dock', () => {
     expect(sharedMainSource).toContain("'terminal.dock': [{ id: 'fast-keys', component: FastKeysDock }],");
   });
 
-  it('keeps every key a 48px cell with a 44px keycap in a row that cannot scroll, and lifts the prompt layer off the dock only at phone width', () => {
+  it('keeps every key a 48px cell with a 44px keycap in a row that cannot scroll, and lifts the closed launchers off the dock only at phone width', () => {
     expect(FAST_KEYS_MIN_TARGET_PX).toBe(48);
     expect(FAST_KEYS_MIN_CAP_PX).toBe(44);
     expect(FAST_KEYS_DOCK_HEIGHT_PX).toBe(48);
@@ -249,9 +249,9 @@ describe('shared-shell fast-key dock', () => {
     const compactCss = phoneCss.replace(/\/\*[\s\S]*?\*\//g, '')
       .match(/@media\s*\(\s*max-width\s*:\s*640px\s*\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/)?.[1];
     const composerDock = compactCss?.match(
-      /\.workspace-body:has\(\s*\.terminal-area\s+\[data-testid\s*=\s*['"]fast-keys-dock['"]\]\s*\)\s*>\s*\.composer-dock\s*\{([^{}]*)\}/,
+      /\.workspace-body:has\(\s*\.terminal-area\s+\[data-testid\s*=\s*['"]fast-keys-dock['"]\]\s*\)\s*>\s*\.composer-dock\s+:is\(\.rail,\s*\.attach-launcher,\s*\.voice-launcher\)\s*\{([^{}]*)\}/,
     )?.[1];
-    expect(composerDock).toMatch(/(?:^|;)\s*bottom\s*:\s*calc\(\s*var\(--composer-inset\)\s*\+\s*48px\s*\)\s*(?:;|$)/);
+    expect(composerDock).toMatch(/(?:^|;)\s*bottom\s*:\s*48px\s*(?:;|$)/);
     const terminalSlot = compactCss?.match(
       /\.terminal-area:has\(\s*\[data-testid\s*=\s*['"]fast-keys-dock['"]\]\s*\)\s*>\s*\.terminal-slot\s*\{([^{}]*)\}/,
     )?.[1];

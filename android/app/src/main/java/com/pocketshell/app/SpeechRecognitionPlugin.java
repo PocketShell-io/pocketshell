@@ -4,6 +4,7 @@ import android.Manifest;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -30,6 +31,7 @@ import java.util.regex.Pattern;
         name = "SpeechRecognition",
         permissions = {@Permission(alias = "microphone", strings = {Manifest.permission.RECORD_AUDIO})})
 public final class SpeechRecognitionPlugin extends Plugin {
+    private static final long START_TIMEOUT_MS = 8_000;
     private static final long STOP_TIMEOUT_MS = 2_000;
     static final long DEFAULT_SILENCE_WINDOW_MS = SpeechRecognitionOptions.DEFAULT_SILENCE_WINDOW_MS;
     static final long MIN_SILENCE_WINDOW_MS = SpeechRecognitionOptions.MIN_SILENCE_WINDOW_MS;
@@ -46,6 +48,8 @@ public final class SpeechRecognitionPlugin extends Plugin {
     private boolean activeTestMode;
     private boolean stopRequested;
     private Runnable stopTimeout;
+    private PluginCall startingCall;
+    private Runnable startTimeout;
 
     @PluginMethod
     public void getCapabilities(PluginCall call) {
@@ -229,10 +233,17 @@ public final class SpeechRecognitionPlugin extends Plugin {
         try {
             recognizer = SpeechRecognizer.createSpeechRecognizer(getContext());
             recognizer.setRecognitionListener(new DictationListener(requestId));
+            startingCall = call;
+            startTimeout = () -> {
+                if (!requestId.equals(activeRequestId) || startingCall == null) return;
+                emit("error", requestId, null, "recognizer-start-timeout");
+                finishTurn(requestId, true);
+            };
+            mainHandler.postDelayed(startTimeout, START_TIMEOUT_MS);
             recognizer.startListening(recognizerIntent(languageTag, silenceWindowMs));
-            call.resolve(new JSObject().put("requestId", requestId).put("started", true));
         } catch (RuntimeException error) {
             emit("error", requestId, null, "recognizer-start-failed");
+            startingCall = null;
             call.reject("Android speech recognition could not start.", "SPEECH_RECOGNIZER_START_FAILED", error);
             finishTurn(requestId, true);
         }
@@ -246,6 +257,9 @@ public final class SpeechRecognitionPlugin extends Plugin {
             else if (value instanceof Boolean) intent.putExtra(extra.getKey(), (Boolean) value);
             else if (value instanceof Integer) intent.putExtra(extra.getKey(), (Integer) value);
             else if (value instanceof Long) intent.putExtra(extra.getKey(), (Long) value);
+        }
+        if (languageTag == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            intent.putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH, RecognizerIntent.LANGUAGE_SWITCH_BALANCED);
         }
         intent.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getContext().getPackageName());
         return intent;
@@ -295,8 +309,8 @@ public final class SpeechRecognitionPlugin extends Plugin {
             this.requestId = requestId;
         }
 
-        @Override public void onReadyForSpeech(Bundle params) {}
-        @Override public void onBeginningOfSpeech() {}
+        @Override public void onReadyForSpeech(Bundle params) { markReady(requestId); }
+        @Override public void onBeginningOfSpeech() { markReady(requestId); }
 
         /** #3062: forward only a coarse, rate-limited sound/silence flag, never the level itself. */
         @Override
@@ -380,10 +394,26 @@ public final class SpeechRecognitionPlugin extends Plugin {
         mainHandler.postDelayed(stopTimeout, STOP_TIMEOUT_MS);
     }
 
+    private void markReady(String requestId) {
+        if (!requestId.equals(activeRequestId)) return;
+        PluginCall pending = takeStartingCall();
+        if (pending != null) pending.resolve(new JSObject().put("requestId", requestId).put("started", true));
+    }
+
+    private PluginCall takeStartingCall() {
+        if (startTimeout != null) mainHandler.removeCallbacks(startTimeout);
+        startTimeout = null;
+        PluginCall pending = startingCall;
+        startingCall = null;
+        return pending;
+    }
+
     private void finishTurn(String requestId, boolean cancelRecognizer) {
         if (requestId == null || !requestId.equals(activeRequestId)) return;
         if (stopTimeout != null) mainHandler.removeCallbacks(stopTimeout);
         stopTimeout = null;
+        PluginCall pending = takeStartingCall();
+        if (pending != null) pending.reject("Speech recognition ended before it was ready.", "DICTATION_START_ENDED");
         SpeechRecognizer current = recognizer;
         recognizer = null;
         activeRequestId = null;

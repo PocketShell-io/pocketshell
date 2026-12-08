@@ -1635,7 +1635,7 @@ public abstract class SharedAppDockerJourneyTest {
     }
 
     /** A bound InputConnection can accept text before its native keyboard is visible. */
-    private void focusJ19FormInputWithNativeIme(String selector) throws Exception {
+    protected void focusJ19FormInputWithNativeIme(String selector) throws Exception {
         String quoted = JSONObject.quote(selector);
         evalString("document.querySelector(" + quoted + ").scrollIntoView({block:'center'});'scrolled'");
         JSONObject target = new JSONObject(evalString("(() => {const r=document.querySelector(" + quoted

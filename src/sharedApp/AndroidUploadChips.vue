@@ -20,10 +20,12 @@ const batchTotal = computed(() => active.value.reduce((sum, chip) => sum + (chip
 
 function progressText(chip: AndroidUploadChip): string {
   if (chip.message) return chip.message;
-  if (chip.state === 'queued') return 'Waiting…';
-  return chip.sizeBytes != null
-    ? `${formatBytes(chip.written)} of ${formatBytes(chip.sizeBytes)}`
-    : `${formatBytes(chip.written)} sent`;
+  if (chip.state === 'queued') return 'Queued';
+  if (chip.sizeBytes != null && chip.sizeBytes > 0) {
+    const percent = Math.floor(chip.written * 100 / chip.sizeBytes);
+    return percent >= 100 ? 'Finishing upload…' : `Uploading · ${percent}%`;
+  }
+  return `Uploading · ${formatBytes(chip.written)} sent`;
 }
 </script>
 
@@ -53,7 +55,7 @@ function progressText(chip: AndroidUploadChip): string {
           <span class="chip-detail">{{ progressText(chip) }}</span>
           <progress
             class="chip-bar"
-            :value="chip.written"
+            :value="chip.sizeBytes == null && chip.state === 'uploading' ? undefined : chip.written"
             :max="chip.sizeBytes ?? Math.max(chip.written, 1)"
             :aria-label="`Uploading ${chip.name}`"
           />
@@ -81,7 +83,7 @@ function progressText(chip: AndroidUploadChip): string {
     >
       <div class="chip-text">
         <span class="chip-name">{{ chip.name }}</span>
-        <span class="chip-detail" data-testid="android-upload-error">{{ chip.message }}</span>
+        <span class="chip-detail">Upload failed · <span data-testid="android-upload-error">{{ chip.message }}</span></span>
       </div>
       <button
         type="button"
@@ -101,7 +103,7 @@ function progressText(chip: AndroidUploadChip): string {
   display: flex;
   flex-direction: column;
   gap: var(--sp-2);
-  margin: 0 0 var(--sp-2);
+  margin: 0;
 }
 .upload-batch {
   display: flex;
@@ -114,7 +116,7 @@ function progressText(chip: AndroidUploadChip): string {
   gap: var(--sp-2);
   min-width: 0;
   padding: var(--sp-1) var(--sp-1) var(--sp-1) var(--sp-3);
-  background: var(--surface);
+  background: var(--surface-2);
   border: 1px solid var(--border);
   border-radius: var(--r-md);
   color: var(--fg);
@@ -163,5 +165,10 @@ function progressText(chip: AndroidUploadChip): string {
 }
 .chip-action:disabled {
   opacity: 0.5;
+}
+@media (max-width: 640px) {
+  .upload-chips {
+    width: 100%;
+  }
 }
 </style>

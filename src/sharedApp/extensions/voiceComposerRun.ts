@@ -1,6 +1,6 @@
 import { App as CapacitorApp } from '@capacitor/app';
 import { createSharedDictationController } from '@/session/dictationController';
-import { readAppSettings, VOICE_LANGUAGE_AUTO } from '@/stores/appSettings';
+import { readAppSettings } from '@/stores/appSettings';
 import { createVoiceComposerSession } from './voiceComposerSession';
 
 /**
@@ -12,7 +12,7 @@ export const voiceComposer = createVoiceComposerSession({
   createController: () => {
     const settings = readAppSettings();
     return createSharedDictationController({
-      ...(settings.voiceLanguage === VOICE_LANGUAGE_AUTO ? {} : { languageTag: settings.voiceLanguage }),
+      languageTag: settings.voiceLanguage,
       silenceWindowMs: settings.voiceSilenceSeconds * 1_000,
     });
   },

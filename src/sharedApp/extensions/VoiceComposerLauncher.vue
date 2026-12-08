@@ -1,28 +1,13 @@
 <script setup lang="ts">
-// The one-tap voice entry (#3128): on a phone's terminal screen, one tap opens
-// the shared prompt composer AND starts Android's recognizer, as the 0.5.x mic
-// FAB did. Contributed to core's `composer.launcher` slot, which core renders
-// beside the composer's toggle only while the composer is closed.
-//
-// Kept to this one small component on purpose: the #3122 compact composer bar
-// (not signed off yet) puts the mic in that bar, and moving it there must be a
-// change of slot, not a rewrite. Phone layout only (D44): on a medium or wide
-// window it renders nothing, so desktop-class layouts stay as they are.
 import { computed } from 'vue';
 import type { ComposerExtensionContext } from '@ui/app/extensions';
 import { useLayoutClass } from '@ui/app/layoutClass';
 import DictationMicIcon from '@/components/DictationMicIcon.vue';
-import { voiceComposer } from './voiceComposerRun';
 
 const props = defineProps<{ context: ComposerExtensionContext }>();
 const layout = useLayoutClass();
 const compact = computed(() => layout.value === 'compact');
 
-function dictate(): void {
-  // Start inside the tap: the first use asks for RECORD_AUDIO from here.
-  voiceComposer.start(props.context);
-  props.context.open();
-}
 </script>
 
 <template>
@@ -31,21 +16,19 @@ function dictate(): void {
     class="voice-launcher"
     type="button"
     data-testid="voice-composer-launcher"
-    aria-label="Dictate a prompt"
-    title="Dictate a prompt"
-    @click="dictate"
+    aria-label="Open voice composer"
+    title="Open voice composer"
+    @click="context.open()"
   >
     <DictationMicIcon :size="20" />
   </button>
 </template>
 
 <style scoped>
-/* One-tap dictation (#3128) sits beside the composer toggle in the reserved
-   row above the fast keys. */
 .voice-launcher {
   position: absolute;
   right: calc(var(--sp-3) + 48px + var(--sp-2));
-  bottom: 0;
+  bottom: var(--sp-3);
   width: 48px;
   height: 48px;
   min-width: var(--hit-min);

@@ -25,14 +25,14 @@ export default defineConfig({
     // Keep server-only unit helpers in Node while compiling this SFC as a
     // client render function so its actual template event bindings are tested.
     testTransformMode: { web: [
-      '**/tests/unit/mobileHotkeys.test.ts',
-      '**/tests/unit/fastKeysDock.test.ts',
-      '**/tests/unit/composerDictationCancellation.test.ts',
-      '**/tests/unit/composerDictationKeepsText.test.ts',
-      '**/tests/unit/composerNoSpeechWarning.test.ts',
-      '**/tests/unit/inlineDictationNoSpeech.test.ts',
-      '**/tests/unit/voiceComposerComponents.test.ts',
-    ] },
+      'tests/unit/mobileHotkeys.test.ts',
+      'tests/unit/fastKeysDock.test.ts',
+      'tests/unit/composerDictationCancellation.test.ts',
+      'tests/unit/composerDictationKeepsText.test.ts',
+      'tests/unit/composerNoSpeechWarning.test.ts',
+      'tests/unit/inlineDictationNoSpeech.test.ts',
+      'tests/unit/voiceComposerComponents.test.ts',
+    ].map((file) => path.join(repoRoot, file)) },
     include: ['tests/unit/**/*.test.ts'],
   },
 });

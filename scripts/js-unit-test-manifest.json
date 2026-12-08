@@ -31,7 +31,7 @@
     "tests/unit/voiceComposerComponents.test.ts": {
       "suite": "voice composer launcher and dictation panel (#3128)",
       "tests": [
-        "one tap starts the recognizer for this session and opens the composer",
+        "opens the composer without starting speech recognition",
         "renders nothing on the medium layout (D44: desktop unchanged)",
         "renders nothing on the expanded layout (D44: desktop unchanged)",
         "contributes the launcher and the panel to the composer slots only",
@@ -1239,7 +1239,7 @@
         "lets a key take focus while the soft keyboard is down, so a tap cannot bring it up",
         "reads the soft keyboard as up only when the viewport is more than 150px shorter than the screen",
         "is contributed to the shared shell terminal.dock slot",
-        "keeps every key a 48px cell with a 44px keycap in a row that cannot scroll, and lifts the prompt layer off the dock only at phone width",
+        "keeps every key a 48px cell with a 44px keycap in a row that cannot scroll, and lifts the closed launchers off the dock only at phone width",
         "renders nothing outside the compact layout class and follows a resize across the breakpoint (D44)"
       ]
     }

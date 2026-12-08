@@ -412,7 +412,7 @@ async function mockJourneys(browser, base, smoke) {
       const cells = dockElement ? [...dockElement.querySelectorAll('button')].map((button) => ({
         id: button.dataset.keyId, width: button.getBoundingClientRect().width, height: button.getBoundingClientRect().height,
       })) : [];
-      const launchers = ['button.rail', '[data-testid="voice-composer-launcher"]'].map((selector) => {
+      const launchers = ['button.rail', 'button.attach-launcher', '[data-testid="voice-composer-launcher"]'].map((selector) => {
         const button = layer?.querySelector(selector);
         const box = rect(button);
         const hit = box && document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
@@ -435,7 +435,7 @@ async function mockJourneys(browser, base, smoke) {
     const results = {};
     try {
       // The dock is the bottom row. The terminal stops above the separate
-      // launcher row, which holds both touch targets without covering cells.
+      // launcher row, which keeps the three touch targets clear of terminal cells.
       // #3158 round 6: six fixed cells of at least 48px that never scroll, at
       // the narrowest phone (360) and the Pixel 7a's width (412).
       for (const width of [360, 412]) {
@@ -455,16 +455,26 @@ async function mockJourneys(browser, base, smoke) {
         if (!slot || !screen || Math.abs(dock.top - slot.bottom - 48) > 0.5) {
           throw new Error(`${width}: a mounted composer must reserve a 48px launcher row above the dock: ${JSON.stringify(narrow)}`);
         }
-        if (!Number.isFinite(layerBottom) || !Number.isFinite(layerTop) || Math.abs(layerBottom - layerTop - 48) > 0.5) {
-          throw new Error(`${width}: the prompt layer must stop at the dock's top edge: ${JSON.stringify(narrow)}`);
+        if (!Number.isFinite(layerBottom) || !Number.isFinite(layerTop) || Math.abs(layerBottom - layerTop) > 0.5) {
+          throw new Error(`${width}: the prompt layer must reach the usable viewport bottom: ${JSON.stringify(narrow)}`);
         }
         const launcherTop = Math.max(slot.bottom, screen.bottom);
         if (launchers.some(({ box, hitsCenter }) => !box || !hitsCenter || box.width < 47.5 || box.height < 47.5
           || box.left < dock.left - 0.5 || box.right > dock.right + 0.5
           || box.top < launcherTop - 0.5 || box.bottom > dock.top + 0.5)) {
-          throw new Error(`${width}: both launchers must be tappable within the row clear of terminal cells: ${JSON.stringify(narrow)}`);
+          throw new Error(`${width}: all launchers must be tappable within the row clear of terminal cells: ${JSON.stringify(narrow)}`);
         }
         await shot(sharedPage, smoke, `shared-dock-phone-${width}`);
+        await sharedPage.getByTestId('voice-composer-launcher').click();
+        const dictation = sharedPage.getByTestId('composer-dictation');
+        if (await dictation.getAttribute('data-phase') !== 'idle') {
+          throw new Error(`${width}: opening the voice composer must leave the microphone idle`);
+        }
+        const sheet = await sharedPage.locator('.composer').boundingBox();
+        if (!sheet || Math.abs(sheet.y + sheet.height - area.bottom) > 0.5) {
+          throw new Error(`${width}: composer must meet the workspace bottom when open`);
+        }
+        await close.click();
         results[`phone${width}`] = narrow;
       }
       results.phone = results.phone412;
