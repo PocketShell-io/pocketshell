@@ -1107,12 +1107,12 @@ public abstract class SharedAppDockerJourneyTest {
 
     protected static String tabExpression(String tag) {
         return "[...document.querySelectorAll('.folder-bar button.tab')].some((n)=>n.textContent.includes("
-                + JSONObject.quote(tag) + ") || (n.title||'').includes(" + JSONObject.quote(tag) + "))";
+                + JSONObject.quote(tag) + ") || (n.title||'').split('\\n')[0].includes(" + JSONObject.quote(tag) + "))";
     }
 
     protected void selectTab(String tag) throws Exception {
         evalString("(() => {const tab=[...document.querySelectorAll('.folder-bar button.tab')].find((n)=>n.textContent"
-                + ".includes(" + JSONObject.quote(tag) + ") || (n.title||'').includes(" + JSONObject.quote(tag) + ")); if(!tab) throw new Error('no tab'); " + JsVisibility.clickNode("tab", "tab " + tag) + "return 'ok';})()");
+                + ".includes(" + JSONObject.quote(tag) + ") || (n.title||'').split('\\n')[0].includes(" + JSONObject.quote(tag) + ")); if(!tab) throw new Error('no tab'); " + JsVisibility.clickNode("tab", "tab " + tag) + "return 'ok';})()");
     }
 
     /** Find exactly one live host-owned UUID for this test's unique tag and folder. */
