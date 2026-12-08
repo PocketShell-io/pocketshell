@@ -98,6 +98,7 @@ function recognitionError(code: string | undefined, message?: string): Dictation
     'recognizer-service-disconnected': 'The speech recognition service disconnected.',
     'recognizer-service-error': 'The speech recognition service failed.',
     'audio-error': 'Android could not read microphone audio.',
+    'recognizer-start-timeout': 'The speech service did not get ready. Try again.',
     'start-failed': 'Android speech recognition could not start.',
     'stop-failed': 'Android speech recognition did not finish.',
   };

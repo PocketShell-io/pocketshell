@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 /**
  * #3128: the two contributed components. The launcher (composer.launcher)
- * starts the recognizer and opens the composer in one tap, on the phone layout
+ * opens the composer with the recognizer idle, on the phone layout
  * only; the composer panel (composer.inputSources) stops a live run when the
  * composer switches session or closes, and maps its buttons onto the run.
  */
@@ -155,10 +155,10 @@ afterEach(() => {
 });
 
 describe('voice composer launcher and dictation panel (#3128)', () => {
-  it('one tap starts the recognizer for this session and opens the composer', () => {
+  it('opens the composer without starting speech recognition', () => {
     const root = mount(VoiceComposerLauncher, () => context('ws/a'));
     click(root, 'voice-composer-launcher');
-    expect(mocks.calls).toEqual(['start:ws/a', 'open:ws/a']);
+    expect(mocks.calls).toEqual(['open:ws/a']);
   });
 
   it.each(['medium', 'expanded'] as const)('renders nothing on the %s layout (D44: desktop unchanged)', (layout) => {

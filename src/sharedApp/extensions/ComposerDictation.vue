@@ -16,15 +16,22 @@
 // claims the composer's actions (core hides its own Discard / Send), so there
 // is exactly one set. Phone layout only (D44): on a medium or wide window it
 // renders nothing and claims nothing.
-import { computed, onBeforeUnmount, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import type { ComposerExtensionContext } from '@ui/app/extensions';
 import { useLayoutClass } from '@ui/app/layoutClass';
 import DictationMicIcon from '@/components/DictationMicIcon.vue';
 import { noSpeechWarningCopy } from '@/session/dictationNoSpeech';
 import { voiceComposer } from './voiceComposerRun';
+import { normalizeVoiceLanguage, persistAppSettings, readAppSettings, VOICE_LANGUAGE_OPTIONS } from '@/stores/appSettings';
 
 const props = defineProps<{ context: ComposerExtensionContext }>();
 const run = voiceComposer.state;
+const language = ref(readAppSettings().voiceLanguage);
+
+function changeLanguage(event: Event): void {
+  language.value = normalizeVoiceLanguage((event.target as HTMLSelectElement).value);
+  persistAppSettings({ ...readAppSettings(), voiceLanguage: language.value });
+}
 const layout = useLayoutClass();
 const compact = computed(() => layout.value === 'compact');
 
@@ -46,7 +53,12 @@ const status = computed(() => {
   }
 });
 const warning = computed(() => (active.value && run.value.noSpeech ? noSpeechWarningCopy(run.value.noSpeech) : null));
-const error = computed(() => (mine.value && !active.value ? run.value.error : null));
+const error = computed(() => {
+  if (!mine.value || active.value) return null;
+  return run.value.error ?? (run.value.phase === 'completed' && !run.value.reviewing
+    ? 'No speech recognized. Check the language and try again.'
+    : null);
+});
 
 watch(
   () => props.context.sessionKey,
@@ -79,6 +91,7 @@ onBeforeUnmount(() => {
 });
 
 function dictate(): void {
+  if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) document.activeElement.blur();
   voiceComposer.start(props.context);
 }
 
@@ -132,13 +145,19 @@ function deliver(enter: boolean): void {
         <DictationMicIcon :size="18" />
         Dictate
       </button>
-      <span v-if="error" class="error" role="alert" data-testid="composer-dictation-error">{{ error }}</span>
+      <select class="voice-language" aria-label="Dictation language" :value="language" @change="changeLanguage">
+        <option v-for="option in VOICE_LANGUAGE_OPTIONS" :key="option.code" :value="option.code">
+          {{ option.label }}
+        </option>
+      </select>
     </div>
+    <p v-if="error" class="voice-warning" role="alert" data-testid="composer-dictation-error">{{ error }}</p>
   </div>
 </template>
 
 <style scoped>
 .voice-dictation {
+  width: 100%;
   display: flex;
   flex-direction: column;
   gap: var(--sp-1);
@@ -171,6 +190,15 @@ function deliver(enter: boolean): void {
 }
 .voice-spacer {
   flex: 1;
+}
+.voice-language {
+  min-height: var(--hit-min);
+  max-width: 100%;
+  color: var(--fg);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  padding-inline: var(--sp-2);
 }
 .voice-send {
   color: var(--accent);

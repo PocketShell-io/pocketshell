@@ -257,11 +257,20 @@ export class MockHost {
         .map((process) => `${process.pid}\t${process.cwd}`);
       return { exitCode: 0, stdout: lines.length ? `${lines.join('\n')}\n` : '', stderr: '' };
     }
-    if (inner === 'printf %s "$HOME"') return { exitCode: 0, stdout: MOCK_HOME, stderr: '' };
+    if (inner === 'printf %s "$HOME"' || inner === 'printf "%s" "$HOME"') return { exitCode: 0, stdout: MOCK_HOME, stderr: '' };
     if (/systemctl --user is-active /u.test(inner)) return { exitCode: 0, stdout: 'active\n', stderr: '' };
     if (/systemctl --user is-enabled /u.test(inner)) return { exitCode: 0, stdout: 'enabled\n', stderr: '' };
 
     const words = shellWords(inner);
+    if (words[0] === 'mkdir' && words[1] === '-p' && words[2] === '--'
+      && words[3] === `${MOCK_HOME}/.pocketshell/attachments` && words.length === 4) {
+      for (const path of [`${MOCK_HOME}/.pocketshell`, words[3]]) {
+        if (!this.files.has(path)) {
+          this.files.set(path, { kind: 'directory', content: new Uint8Array(), modifiedEpochMs: this.now() });
+        }
+      }
+      return { exitCode: 0, stdout: '', stderr: '' };
+    }
     if (words[0] === 'command' && words[1] === '-v' && words.length === 3) {
       return MOCK_TOOLS[words[2]] ? { exitCode: 0, stdout: `/usr/local/bin/${words[2]}\n`, stderr: '' } : failure(1, '');
     }

@@ -81,6 +81,10 @@ public class J32VoiceComposerJourney extends SharedAppDockerJourneyTest {
         assertEquals("RECORD_AUDIO is granted through the first-use prompt",
                 PackageManager.PERMISSION_GRANTED, target.checkSelfPermission(Manifest.permission.RECORD_AUDIO));
 
+        JSONObject recognition = inject("audio", null, "silence");
+        assertTrue("the debug recognizer turn is active", recognition.has("silenceWindowMs"));
+        assertFalse("Auto language must not pin recognition to the device locale", recognition.has("languageTag"));
+
         // The prompt sits near the top of the pane: the cursor row is visible
         // without moving the view at all.
         assertCursorVisibleAboveCard(false);
@@ -283,10 +287,12 @@ public class J32VoiceComposerJourney extends SharedAppDockerJourneyTest {
         sizeBeforeTap = sizeBefore;
         winchBeforeTap = hostWinchCount();
         tapDom(LAUNCHER);
+        awaitJsTrue("!!document.querySelector('" + DRAFT + "') && document.querySelector('" + PANEL + "')?.dataset.phase === 'idle'");
+        tapDom("[data-testid=composer-dictation-start]");
         if (expectPermissionPrompt) allowMicrophoneFromSystemPrompt();
         awaitJsTrue("!!document.querySelector('" + DRAFT + "') && document.querySelector('" + PANEL + "')?.dataset.phase === 'listening'", 20_000);
         assertFalse("the launcher hides once the composer is open", exists(LAUNCHER));
-        assertTrue("one tap leaves an active native recognizer turn", activeTurnAfterProbe());
+        assertTrue("Starting dictation opens a native recognizer turn", activeTurnAfterProbe());
         SystemClock.sleep(1_500);
         assertEquals("opening the composer and starting dictation must not resize the remote terminal (stty size)",
                 sizeBefore, hostTtySize());

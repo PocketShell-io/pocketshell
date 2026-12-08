@@ -44,8 +44,8 @@ describe('Android composer upload chips', () => {
 
     expect(html).toContain('data-testid="android-upload-progress"');
     expect(html).toContain('data-written="524288" data-total="2400000" data-file-count="2"');
-    expect(html).toContain('512.0 KB of 1.6 MB');
-    expect(html).toContain('Waiting…');
+    expect(html).toContain('Uploading · 30%');
+    expect(html).toContain('Queued');
     expect(html).toContain('aria-label="Cancel upload of PXL_1.jpg"');
     expect(html).toContain('aria-label="Cancel upload of PXL_2.jpg"');
     expect(androidUploads.value).toHaveLength(2);

@@ -108,6 +108,19 @@ public final class J31ComposerAttachPhotosJourney extends SharedAppDockerJourney
         assertNoDiagnostic();
         assertEquals("one real ACTION_OPEN_DOCUMENT request was dispatched", 1, openDocumentRequests());
         screenshot("j31-three-photos-staged");
+        focusJ19FormInputWithNativeIme(".composer textarea.draft");
+        awaitJsTrue("(() => {"
+                + "const sheet=document.querySelector('.composer.compact');"
+                + "const body=sheet?.querySelector('.panel-body')?.getBoundingClientRect();"
+                + "const tile=sheet?.querySelector('.tiles .tile');"
+                + "const bounds=tile?.getBoundingClientRect();"
+                + "const hit=(selector)=>{const el=sheet?.querySelector(selector);const r=el?.getBoundingClientRect();"
+                + "return r && r.top>=0 && r.bottom<=innerHeight+1 && el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));};"
+                + "return bounds && body && bounds.top>=body.top && bounds.bottom<=body.bottom"
+                + "&& tile.innerText.includes('Uploaded') && hit('button.send:enabled') && hit('button[aria-label=\"Attach to prompt\"]')"
+                + "&& Math.abs(sheet.getBoundingClientRect().bottom-innerHeight)<=1;"
+                + "})()");
+        committedScreenshot("j31-three-photos-with-ime");
         keepEvidence("photos", new JSONObject().put("token", token).put("files", expected));
     }
 
@@ -225,8 +238,9 @@ public final class J31ComposerAttachPhotosJourney extends SharedAppDockerJourney
         result.setClipData(clips);
         Intents.intending(IntentMatchers.hasAction(Intent.ACTION_OPEN_DOCUMENT))
                 .respondWith(new Instrumentation.ActivityResult(Activity.RESULT_OK, result));
-        if (!exists(".composer-root .composer")) click(".composer-root > .rail");
-        String attach = ".composer button[aria-label='Attach to prompt']";
+        String attach = exists(".composer-root .composer")
+                ? ".composer button[aria-label='Attach to prompt']"
+                : ".composer-root .attach-launcher";
         awaitVisible(attach);
         click(attach);
     }

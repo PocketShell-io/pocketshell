@@ -3,7 +3,7 @@ import type { DictationController, DictationNoSpeech, DictationPhase, DictationS
 import type { ComposerExtensionContext } from '@ui/app/extensions';
 
 /**
- * One-tap voice into the shared prompt composer (#3128, Android only, D42).
+ * Android voice in the shared prompt composer (#3128, Android only, D42).
  *
  * The run policy - partials, explicit stop only, the recognizer's own
  * endpointing treated as a pause, background and target changes keeping every
@@ -38,7 +38,7 @@ export interface VoiceComposerState {
 }
 
 export interface VoiceComposerDeps {
-  /** One controller for the app's lifetime; Android's is `createSharedDictationController`. */
+  /** Make a controller using the settings for the next run. */
   createController: () => DictationController;
   /** Subscribe to app foreground/background; returns nothing (app lifetime). */
   onAppStateChange?: (listener: (isActive: boolean) => void) => void;
@@ -91,19 +91,18 @@ export function createVoiceComposerSession(deps: VoiceComposerDeps): VoiceCompos
   let lastWritten = '';
   let lifecycleBound = false;
 
-  function ensureController(): DictationController {
-    if (controller) return controller;
-    controller = deps.createController();
-    controller.subscribe(onSnapshot);
-    return controller;
-  }
+  let unsubscribe: (() => void) | null = null;
+  let foreground = true;
 
   function bindLifecycle(): void {
     if (lifecycleBound) return;
     lifecycleBound = true;
     // Background (HOME, screen off): core's policy releases the microphone
     // and keeps the words. Nothing is delivered: the words stay in the draft.
-    deps.onAppStateChange?.((isActive) => controller?.setForeground(isActive));
+    deps.onAppStateChange?.((isActive) => {
+      foreground = isActive;
+      controller?.setForeground(isActive);
+    });
   }
 
   function publish(snapshot: DictationSnapshot, reviewing: boolean): void {
@@ -143,9 +142,13 @@ export function createVoiceComposerSession(deps: VoiceComposerDeps): VoiceCompos
   }
 
   function start(next: VoiceDraftTarget): boolean {
-    const c = ensureController();
+    if (controller && isActivePhase(controller.getSnapshot().phase)) return false;
     bindLifecycle();
-    if (isActivePhase(c.getSnapshot().phase)) return false;
+    if (!foreground) return false;
+    unsubscribe?.();
+    const c = deps.createController();
+    controller = c;
+    unsubscribe = c.subscribe(onSnapshot);
     target = next;
     base = next.readDraft();
     lastWritten = base;

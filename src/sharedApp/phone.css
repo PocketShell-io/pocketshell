@@ -78,22 +78,26 @@
   animation: none;
 }
 
-/* End the composer above the fast-key row. Reserve one fixed launcher row
-   between the terminal and the keys so the closed composer and mic cannot
-   cover output. Its height is independent of composer mode, keeping the PTY
-   dimensions stable when the sheet opens and closes. */
+/* Reserve a launcher row without resizing the PTY when the composer opens.
+   Only the closed controls sit above the keys. The open sheet covers them
+   and reaches the usable bottom of the WebView. */
 @media (max-width: 640px) {
   .terminal-area:has([data-testid='fast-keys-dock']) > .terminal-slot {
     margin-block-end: 48px;
   }
-  .workspace-body:has(.terminal-area [data-testid='fast-keys-dock']) > .composer-dock {
-    bottom: calc(var(--composer-inset) + 48px);
+  .composer-root:has(.voice-launcher) {
+    --composer-attach-right: calc(var(--sp-3) + 2 * (48px + var(--sp-2)));
   }
-  .workspace-body:has(.terminal-area [data-testid='fast-keys-dock']) > .composer-dock .rail {
-    bottom: 0;
+  .workspace-body:has(.terminal-area [data-testid='fast-keys-dock']) > .composer-dock :is(.rail, .attach-launcher, .voice-launcher) {
+    bottom: 48px;
     min-width: 48px;
     min-height: 48px;
   }
+}
+
+/* Android's file rows already carry the transfer status and progress. */
+.composer:has([data-testid='android-upload-progress']) .uploading {
+  display: none;
 }
 
 /* App update banner (core UpdateBanner, the GitHub APK check). Core parks it
