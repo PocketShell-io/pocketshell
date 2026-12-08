@@ -147,8 +147,18 @@ public final class JsVisibility {
      * clicks nothing on failure, so a retry cannot double-click. When it never lands, throws with the page-side reason.
      */
     public static void tap(String selector, Eval eval) throws Exception {
+        tapMatching(selector, "document.querySelector(" + JSONObject.quote(selector) + ")", eval);
+    }
+
+    /** Tap a control shared by visible and hidden copies of responsive chrome. */
+    public static void tapVisible(String selector, Eval eval) throws Exception {
+        tapMatching(selector, "[...document.querySelectorAll(" + JSONObject.quote(selector)
+                + ")].find((element) => element.getClientRects().length > 0)", eval);
+    }
+
+    private static void tapMatching(String selector, String target, Eval eval) throws Exception {
         prepareForNavigation(selector, eval);
-        String script = click("document.querySelector(" + JSONObject.quote(selector) + ")");
+        String script = click(target);
         long deadline = System.currentTimeMillis() + 8_000;
         while (true) {
             String last;

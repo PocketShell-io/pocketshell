@@ -2291,7 +2291,7 @@ public abstract class SharedAppDockerJourneyTest {
      * no icon strip (#3121): the sheet's labelled row is the only door.
      */
     protected void openHostTool(String tool) throws Exception {
-        click("button[aria-label=More]");
+        JsVisibility.tapVisible(".workspace button[aria-label=More]", this::evalRaw);
         String row = "[data-testid=host-overflow-" + tool + "]";
         awaitJsTrue("!!document.querySelector(" + JSONObject.quote(row) + ")");
         click(row);
@@ -2300,7 +2300,7 @@ public abstract class SharedAppDockerJourneyTest {
 
     /** Stop the front tab's session through ⋮ (no `×` on the compact tab strip). */
     protected void stopFrontSessionFromOverflow() throws Exception {
-        click("button[aria-label=More]");
+        click(".folder-bar button[aria-label=More]");
         awaitJsTrue("!!document.querySelector('[data-testid=host-overflow-tab-stop]')");
         click("[data-testid=host-overflow-tab-stop]");
     }

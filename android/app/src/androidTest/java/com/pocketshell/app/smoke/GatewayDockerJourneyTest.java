@@ -970,7 +970,7 @@ public final class GatewayDockerJourneyTest {
 
     /** A host tool from the compact workspace's overflow (⋮) sheet; the phone has no Settings icon strip (#3121). */
     private void openHostTool(String tool) throws Exception {
-        click("button[aria-label=More]");
+        JsVisibility.tapVisible(".workspace button[aria-label=More]", this::evalRaw);
         String row = "[data-testid=host-overflow-" + tool + "]";
         awaitJsTrue("!!document.querySelector('" + row + "')");
         click(row);
