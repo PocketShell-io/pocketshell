@@ -182,4 +182,20 @@ describe('Android GitHub APK update check', () => {
     expect(base).toMatch(/bottom:\s*calc\(var\(--sp-3\)/);
     expect(css.slice(0, start).lastIndexOf('@media')).toBeLessThan(css.slice(0, start).lastIndexOf('}'));
   });
+
+  it('keeps Download the one primary action and sizes the banner text with dakit tokens', () => {
+    const css = readFileSync(path.resolve(process.cwd(), 'src/sharedApp/phone.css'), 'utf8');
+    const start = css.indexOf('#app .update-strip {');
+    const end = css.indexOf('@media (pointer: coarse)', start);
+    const coarseEnd = css.indexOf('\n}\n', end);
+    const banner = css.slice(start, coarseEnd);
+    // Notes drops its outline at every width, so only Download reads as a button.
+    expect(css.slice(start, css.indexOf('@media (max-width: 599px)', start))).toMatch(
+      /#app \.update-strip \.btn\.ghost \{\s*border-color:\s*transparent;/,
+    );
+    // Type sizes come from tokens, never raw pixel literals.
+    expect(banner).not.toMatch(/font-size:\s*\d+px/);
+    expect(banner).toMatch(/\.message \{[^}]*font-size:\s*var\(--fs-300\)/);
+    expect(css.slice(end, coarseEnd)).toMatch(/\.btn \{\s*font-size:\s*var\(--fs-300\)/);
+  });
 });
