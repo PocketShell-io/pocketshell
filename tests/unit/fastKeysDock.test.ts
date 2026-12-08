@@ -240,12 +240,22 @@ describe('shared-shell fast-key dock', () => {
     expect(FAST_KEYS_MIN_TARGET_PX).toBe(48);
     expect(FAST_KEYS_MIN_CAP_PX).toBe(44);
     expect(FAST_KEYS_DOCK_HEIGHT_PX).toBe(48);
-    expect(fastKeysDockSource).toContain('.fast-keys-dock {\n  display: grid;\n  grid-template-columns: repeat(6, minmax(48px, 1fr));\n  flex: 0 0 48px;\n  height: 48px;\n  min-width: 0;\n  overflow: hidden;');
-    expect(fastKeysDockSource).toContain('.fast-keys-dock__key {\n  display: inline-flex;\n  min-width: 48px;\n  height: 100%;');
-    expect(fastKeysDockSource).toContain('.fast-keys-dock__cap {\n  display: inline-flex;\n  width: 100%;\n  min-width: 44px;\n  height: 44px;');
+    const dockSource = fastKeysDockSource.replace(/\r\n/g, '\n');
+    expect(dockSource).toContain('.fast-keys-dock {\n  display: grid;\n  grid-template-columns: repeat(6, minmax(48px, 1fr));\n  flex: 0 0 48px;\n  height: 48px;\n  min-width: 0;\n  overflow: hidden;');
+    expect(dockSource).toContain('.fast-keys-dock__key {\n  display: inline-flex;\n  min-width: 48px;\n  height: 100%;');
+    expect(dockSource).toContain('.fast-keys-dock__cap {\n  display: inline-flex;\n  width: 100%;\n  min-width: 44px;\n  height: 44px;');
     // #3158 round 6: nothing in the dock scrolls sideways.
     expect(fastKeysDockSource).not.toMatch(/overflow-x:\s*(auto|scroll)|touch-action:\s*pan-x|scrollLeft/);
-    expect(phoneCss).toContain("@media (max-width: 640px) {\n  .workspace-body:has(.terminal-area [data-testid='fast-keys-dock']) > .composer-dock {\n    bottom: calc(var(--composer-inset) + 48px);\n  }\n}");
+    const compactCss = phoneCss.replace(/\/\*[\s\S]*?\*\//g, '')
+      .match(/@media\s*\(\s*max-width\s*:\s*640px\s*\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/)?.[1];
+    const composerDock = compactCss?.match(
+      /\.workspace-body:has\(\s*\.terminal-area\s+\[data-testid\s*=\s*['"]fast-keys-dock['"]\]\s*\)\s*>\s*\.composer-dock\s*\{([^{}]*)\}/,
+    )?.[1];
+    expect(composerDock).toMatch(/(?:^|;)\s*bottom\s*:\s*calc\(\s*var\(--composer-inset\)\s*\+\s*48px\s*\)\s*(?:;|$)/);
+    const terminalSlot = compactCss?.match(
+      /\.terminal-area:has\(\s*\[data-testid\s*=\s*['"]fast-keys-dock['"]\]\s*\)\s*>\s*\.terminal-slot\s*\{([^{}]*)\}/,
+    )?.[1];
+    expect(terminalSlot).toMatch(/(?:^|;)\s*margin-block-end\s*:\s*48px\s*(?:;|$)/);
   });
 
   it('renders nothing outside the compact layout class and follows a resize across the breakpoint (D44)', async () => {
