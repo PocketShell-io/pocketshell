@@ -41,11 +41,11 @@ All three live screenshots captured from the maintainer's Pixel 7a (`1080 x 2400
 ### Dakit Principles Applied
 
 1. **One primary action per visible surface:**
-   - **Terminal active (composer hidden):** Clean edge-to-edge `12 px` JetBrains Mono + PocketShell Symbols grid (`56–57` columns at `412 dp`, `49` columns at `360 dp`, `2 dp` side gutters), compact top bar (`<-`, folder switcher, `More`), bottom 6-cell `48 dp` fast-key dock, and quiet dark-surface `48 x 48 dp` mic + compose triggers sitting horizontally in a single bottom-right row (`var(--surface-2)` instead of competing filled cyan FABs).
+   - The terminal uses an edge-to-edge `12 px` JetBrains Mono and PocketShell Symbols grid, compact top bar, and six-cell fast-key dock. With the composer closed, the mic and compose buttons sit in a `48 dp` row above the fast keys. The row stays reserved as the composer opens and closes, keeping the terminal rows stable and the launchers clear of output.
    - **Composer open (bottom sheet):** Full-width docked bottom sheet (`border-radius: 14px 14px 0 0`, `--composer-inset: 0px`) flush above `FastKeysDock` / soft keyboard, with **`Send`** (`var(--accent)`) as the single filled primary CTA.
 2. **Minimal clutter:**
    - Removed 8 desktop resize grips, header drag-move, `Enter send · Shift+Enter newline · Ctrl+↑↓ history` hint text, and the `52 dp` duplicate `.rail` `keepOut` dead zone on `compact`.
-   - Defaulted fresh phone sessions to `mode: 'hidden'` so terminal output is unobstructed on arrival, and auto-collapsed the compact sheet after a delivered `Send` (`enter: true`) while keeping `Insert` (`enter: false`) open for dictation review.
+   - Fresh phone sessions start with the composer closed. A successful `Send` follows the “Close the composer after sending” setting, which defaults to on. `Insert` keeps the sheet open for dictation review.
    - Converted `UsageView` under `<= 640px` from a `584 px` 4-column table into stacked per-provider sections (`64px` window | flexible meter | right-aligned reset time) with zero horizontal overflow at `360 dp`.
 3. **Right-sized mobile typography & touch hygiene:**
    - Locked Android `WebView` `textZoom` to `100` so CSS `px` maps `1:1` to `dp` while preserving in-app terminal (`8–32 px`, `0.5 px` step) and editor font-size settings.

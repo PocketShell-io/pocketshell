@@ -40,13 +40,12 @@ function dictate(): void {
 </template>
 
 <style scoped>
-/* Sits quietly beside the composer toggle in the bottom-right corner: one
-   48dp touch row instead of stacking a 56dp solid-cyan FAB high over terminal
-   output, while preserving >=48x48dp unobstructed one-tap dictation (#3128). */
+/* One-tap dictation (#3128) sits beside the composer toggle in the reserved
+   row above the fast keys. */
 .voice-launcher {
   position: absolute;
   right: calc(var(--sp-3) + 48px + var(--sp-2));
-  bottom: var(--sp-3);
+  bottom: 0;
   width: 48px;
   height: 48px;
   min-width: var(--hit-min);

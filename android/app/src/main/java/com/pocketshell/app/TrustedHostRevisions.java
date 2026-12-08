@@ -52,7 +52,10 @@ final class TrustedHostRevisions {
     private void saveLocked(String account, String vault, String slot, long revision) throws Exception {
         if (slot == null || !slot.matches("th-[A-Za-z0-9_-]{22}") || (revision < 1 || revision > 9007199254740991L)) throw new IOException("Invalid trust floor.");
         JSONObject floors = loadLocked(account, vault);
-        if (revision < floors.optLong(slot, 0)) throw new IOException("Trusted host rollback refused.");
+        long installedRevision = floors.optLong(slot, 0);
+        if (revision < installedRevision) throw new IOException("Trusted host rollback refused.");
+        // Refresh can present the same floor again. Preserve its sealed bytes.
+        if (revision == installedRevision) return;
         floors.put(slot, revision);
         String raw = repository.read();
         JSONObject root = raw == null ? new JSONObject() : new JSONObject(raw);
