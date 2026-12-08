@@ -1095,7 +1095,8 @@
         "answers a per-worktree test install without touching the network",
         "re-checks on return to the foreground only once the last check is six hours old",
         "hands the update capability to the shared app so its banner and Settings \u2192 Updates render on Android",
-        "docks the update banner at the bottom edge at every width so it never covers the header"
+        "docks the update banner at the bottom edge at every width so it never covers the header",
+        "keeps Download the one primary action and sizes the banner text with dakit tokens"
       ]
     },
     "tests/unit/androidFreshShell.test.ts": {

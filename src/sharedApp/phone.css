@@ -101,11 +101,16 @@
    covers the Settings/account buttons on a phone and the title and account
    chip on a tablet or desktop-width window. Android docks it at the bottom
    edge like a snackbar (above the gesture/nav inset). Download stays the one
-   primary action. Position and fit only; its colours and type stay core's.
-   #app outranks core's scoped selectors. */
+   primary action. Position, fit and hierarchy only: colours stay core's and
+   sizes use dakit type tokens. #app outranks core's scoped selectors. */
 #app .update-strip {
   top: auto;
   bottom: calc(var(--sp-3) + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
+}
+/* One primary action: Download is the only bordered, accented button; Notes
+   reads as a plain text action instead of a second outlined button. */
+#app .update-strip .btn.ghost {
+  border-color: transparent;
 }
 /* Phone width: full width, the message on its own line and the actions
    under it. */
@@ -119,7 +124,7 @@
   }
   #app .update-strip .message {
     flex: 1 1 100%;
-    font-size: 13px;
+    font-size: var(--fs-300);
   }
   #app .update-strip .actions {
     flex: 1 1 100%;
@@ -132,5 +137,9 @@
     min-height: 48px;
     min-width: 48px;
     justify-content: center;
+  }
+  /* A 48dp target carries a readable label, not core's 11px desktop size. */
+  #app .update-strip .btn {
+    font-size: var(--fs-300);
   }
 }
