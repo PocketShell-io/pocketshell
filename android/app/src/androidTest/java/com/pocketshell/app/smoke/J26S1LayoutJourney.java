@@ -408,12 +408,47 @@ public class J26S1LayoutJourney extends SharedAppDockerJourneyTest {
         }
     }
 
-    /** Focus the real draft with a touchscreen tap so Android activates its InputConnection. */
+    private JSONObject awaitDraftTapPoint() throws Exception {
+        // The rail focuses the draft and can start showing the IME before the physical tap.
+        // Wait for the fixed-height scripted keyboard layout already measured in the terminal,
+        // so neither Android nor the WebView can still be using its keyboard-hidden height.
+        JSONObject keyboardUp = evidence.getJSONObject("4-workspace-ime-up.layout");
+        double expectedViewportHeight = keyboardUp.getJSONObject("web").getDouble("vvHeight");
+        int expectedImeBottom = keyboardUp.getJSONObject("native").getInt("imeBottomPx");
+        long deadline = SystemClock.uptimeMillis() + 10_000;
+        JSONObject point;
+        JSONObject insets;
+        do {
+            point = new JSONObject(evalString("JSON.stringify((()=>{"
+                    + "const draft=document.querySelector(" + JSONObject.quote(COMPOSER_DRAFT) + ");"
+                    + "const r=draft?.getBoundingClientRect();const vv=window.visualViewport;"
+                    + "if(!r||!vv)return {};"
+                    + "const x=r.left+r.width/2,y=r.top+r.height/2;"
+                    + "return {x,y,width:innerWidth,viewportHeight:vv.height,"
+                    + "hitDraft:document.elementFromPoint(x,y)===draft};})())"));
+            insets = nativeInsets();
+            if (point.optBoolean("hitDraft")
+                    && Math.abs(point.getDouble("viewportHeight") - expectedViewportHeight) <= EPS
+                    && expectedImeBottom > 0 && insets.optBoolean("imeVisible")
+                    && insets.optInt("imeBottomPx") == expectedImeBottom) {
+                return point.put("native", insets);
+            }
+            SystemClock.sleep(50);
+        } while (SystemClock.uptimeMillis() < deadline);
+        throw new AssertionError("Draft tap point did not settle with the scripted IME visible: "
+                + point + "; native=" + insets + "; expected viewport=" + expectedViewportHeight
+                + ", expected IME inset=" + expectedImeBottom);
+    }
+
+    /** Exercise the draft with a real touchscreen tap, independent of the rail's autofocus. */
     private void tapDraft() throws Exception {
-        awaitVisible(COMPOSER_DRAFT);
-        JSONObject point = new JSONObject(evalString("JSON.stringify((()=>{"
-                + "const r=document.querySelector(" + JSONObject.quote(COMPOSER_DRAFT) + ").getBoundingClientRect();"
-                + "return {x:r.left+r.width/2,y:r.top+r.height/2,width:innerWidth};})())"));
+        JSONObject point = awaitDraftTapPoint();
+        String draft = "document.querySelector(" + JSONObject.quote(COMPOSER_DRAFT) + ")";
+        evalString("(() => {const touches=window.__psJ26DraftTouches={};"
+                + "for(const type of ['pointerdown','pointerup'])document.addEventListener(type,e=>{"
+                + "if(e.isTrusted&&e.pointerType==='touch')touches[type]={x:e.clientX,y:e.clientY,id:e.pointerId,"
+                + "target:e.target?.className,hitDraft:e.target===" + draft + "};"
+                + "},{capture:true,once:true});return 'armed';})()");
         float[] screen = new float[2];
         scenario.onActivity(activity -> {
             android.webkit.WebView webView = activity.getBridge().getWebView();
@@ -423,12 +458,16 @@ public class J26S1LayoutJourney extends SharedAppDockerJourneyTest {
             screen[0] = location[0] + (float) point.optDouble("x") * scale;
             screen[1] = location[1] + (float) point.optDouble("y") * scale;
         });
-        PhysicalTap.tap(screen[0], screen[1]);
-        awaitJsTrue("document.activeElement === document.querySelector(" + JSONObject.quote(COMPOSER_DRAFT) + ")");
-        scenario.onActivity(activity -> {
-            InputMethodManager imm = (InputMethodManager) activity.getSystemService(android.content.Context.INPUT_METHOD_SERVICE);
-            imm.showSoftInput(activity.getBridge().getWebView(), 0);
-        });
+        PhysicalTap.Result tap = PhysicalTap.tap(screen[0], screen[1]);
+        point.put("screenX", screen[0]).put("screenY", screen[1]).put("downUptimeMs", tap.downTime);
+        try {
+            awaitJsTrue("(() => {const {pointerdown:down,pointerup:up}=window.__psJ26DraftTouches;"
+                    + "return down?.hitDraft===true && up?.hitDraft===true && down.id===up.id"
+                    + " && document.activeElement===" + draft + ";})()", 5_000);
+        } finally {
+            JSONObject touch = new JSONObject(evalString("JSON.stringify(window.__psJ26DraftTouches)"));
+            evidence.put("5-composer-ime-up.draftTap", point.put("touch", touch));
+        }
         ime.awaitBoundTo(android.os.Process.myPid(), 20_000);
     }
 
