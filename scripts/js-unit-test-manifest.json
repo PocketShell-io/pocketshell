@@ -1094,7 +1094,8 @@
         "keeps every preview-channel failure a visible reason, never a silent up to date",
         "answers a per-worktree test install without touching the network",
         "re-checks on return to the foreground only once the last check is six hours old",
-        "hands the update capability to the shared app so its banner and Settings \u2192 Updates render on Android"
+        "hands the update capability to the shared app so its banner and Settings \u2192 Updates render on Android",
+        "docks the update banner at the bottom edge at every width so it never covers the header"
       ]
     },
     "tests/unit/androidFreshShell.test.ts": {

@@ -97,16 +97,20 @@
 }
 
 /* App update banner (core UpdateBanner, the GitHub APK check). Core parks it
-   at the top centre for desktop, which on a phone lands on the header and
-   covers its Settings and account buttons. Phone width: dock it at the bottom
-   edge like an Android snackbar (above the gesture/nav inset), the message on
-   its own line and the actions under it, Download staying the one primary
-   action. Placement and fit only; its colours and type stay core's. #app
-   outranks core's scoped selectors. */
+   at the top centre, which on Android lands on the header at every width: it
+   covers the Settings/account buttons on a phone and the title and account
+   chip on a tablet or desktop-width window. Android docks it at the bottom
+   edge like a snackbar (above the gesture/nav inset). Download stays the one
+   primary action. Position and fit only; its colours and type stay core's.
+   #app outranks core's scoped selectors. */
+#app .update-strip {
+  top: auto;
+  bottom: calc(var(--sp-3) + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
+}
+/* Phone width: full width, the message on its own line and the actions
+   under it. */
 @media (max-width: 599px) {
   #app .update-strip {
-    top: auto;
-    bottom: calc(var(--sp-3) + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
     width: calc(100vw - 2 * var(--sp-3));
   }
   #app .update-strip .row {
