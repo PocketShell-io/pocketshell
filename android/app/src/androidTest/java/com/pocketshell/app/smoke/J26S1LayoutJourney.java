@@ -70,6 +70,14 @@ public class J26S1LayoutJourney extends SharedAppDockerJourneyTest {
     private static final Pattern HOST_SIZE = Pattern.compile("PSCOLS=(\\d+)x(\\d+)");
 
     private static final String VISIBLE_XTERM = "[...document.querySelectorAll('.xterm-screen')].find((n)=>n.offsetParent!==null)";
+    private static final String COMPOSER_TOGGLE = ".composer-root > button.rail";
+    private static final String COMPOSER_DRAFT = ".composer.compact textarea.draft";
+    private static final String COMPOSER_CLOSE = ".composer.compact button[aria-label='Close the prompt panel']";
+    private static final String VOICE_LAUNCHER = "[data-testid=voice-composer-launcher]";
+    private static final String CONTROL_BOX_JS = "const box=(n)=>{if(!n)return null;const r=n.getBoundingClientRect();"
+            + "const hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);"
+            + "return {left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height,"
+            + "hitsCenter:!!hit&&n.contains(hit)};};";
 
     /** The laid-out grid: cell width from xterm's own measure element, gutters, rail, scrollbar reservation. */
     private static final String TERMINAL_GEOMETRY_JS = "JSON.stringify((() => {"
@@ -378,6 +386,97 @@ public class J26S1LayoutJourney extends SharedAppDockerJourneyTest {
         screenshot("s1-" + label + "-" + screen);
     }
 
+    private void measureClosedComposer(String screen) throws Exception {
+        JSONObject geometry = new JSONObject(evalString("JSON.stringify((()=>{"
+                + CONTROL_BOX_JS
+                + "return {terminal:box(" + VISIBLE_XTERM + "?.closest('.terminal-slot')),"
+                + "toggle:box(document.querySelector(" + JSONObject.quote(COMPOSER_TOGGLE) + ")),"
+                + "voice:box(document.querySelector(" + JSONObject.quote(VOICE_LAUNCHER) + "))};})())"));
+        evidence.put(screen + ".closedComposer", geometry);
+        JSONObject terminal = geometry.optJSONObject("terminal");
+        if (terminal == null || terminal.getDouble("height") <= 0) {
+            fail(screen + ": the live terminal viewport is missing: " + geometry);
+            return;
+        }
+        for (String action : new String[] {"toggle", "voice"}) {
+            JSONObject box = geometry.optJSONObject(action);
+            if (box == null || !box.getBoolean("hitsCenter")
+                    || box.getDouble("width") < MIN_HIT - EPS || box.getDouble("height") < MIN_HIT - EPS
+                    || box.getDouble("top") < terminal.getDouble("bottom") - EPS) {
+                fail(screen + ": " + action + " must be tappable below all terminal rows: " + geometry);
+            }
+        }
+    }
+
+    /** Focus the real draft with a touchscreen tap so Android activates its InputConnection. */
+    private void tapDraft() throws Exception {
+        awaitVisible(COMPOSER_DRAFT);
+        JSONObject point = new JSONObject(evalString("JSON.stringify((()=>{"
+                + "const r=document.querySelector(" + JSONObject.quote(COMPOSER_DRAFT) + ").getBoundingClientRect();"
+                + "return {x:r.left+r.width/2,y:r.top+r.height/2,width:innerWidth};})())"));
+        float[] screen = new float[2];
+        scenario.onActivity(activity -> {
+            android.webkit.WebView webView = activity.getBridge().getWebView();
+            int[] location = new int[2];
+            webView.getLocationOnScreen(location);
+            float scale = webView.getWidth() / (float) point.optDouble("width");
+            screen[0] = location[0] + (float) point.optDouble("x") * scale;
+            screen[1] = location[1] + (float) point.optDouble("y") * scale;
+        });
+        PhysicalTap.tap(screen[0], screen[1]);
+        awaitJsTrue("document.activeElement === document.querySelector(" + JSONObject.quote(COMPOSER_DRAFT) + ")");
+        scenario.onActivity(activity -> {
+            InputMethodManager imm = (InputMethodManager) activity.getSystemService(android.content.Context.INPUT_METHOD_SERVICE);
+            imm.showSoftInput(activity.getBridge().getWebView(), 0);
+        });
+        ime.awaitBoundTo(android.os.Process.myPid(), 20_000);
+    }
+
+    private void measureOpenComposerWithIme() throws Exception {
+        String screen = "5-composer-ime-up";
+        hideKeyboard();
+        click(COMPOSER_TOGGLE);
+        tapDraft();
+        String sample = "Keep the terminal visible while writing a prompt.";
+        runIme(ScriptedIme.script().commit(sample));
+        awaitJsTrue("document.querySelector(" + JSONObject.quote(COMPOSER_DRAFT) + ")?.value === "
+                + JSONObject.quote(sample));
+        shot(screen);
+        measureWorkspace(screen, true);
+
+        JSONObject geometry = new JSONObject(evalString("JSON.stringify((()=>{"
+                + CONTROL_BOX_JS
+                + "const sheet=document.querySelector('.composer.compact');"
+                + "const hint=sheet?.querySelector('.kbd-hint');"
+                + "return {sheet:box(sheet),draft:box(sheet?.querySelector('textarea.draft')),"
+                + "body:box(sheet?.querySelector('.panel-body')),send:box(sheet?.querySelector('button.send:enabled')),"
+                + "desktopHint:!!hint&&hint.getClientRects().length>0,grips:sheet?.querySelectorAll('.grip').length,"
+                + "rail:!!document.querySelector(" + JSONObject.quote(COMPOSER_TOGGLE) + ")?.getClientRects().length};})())"));
+        evidence.put(screen + ".composer", geometry);
+        JSONObject layout = evidence.getJSONObject(screen + ".layout");
+        double limit = layout.optDouble("effectiveLimit", 0);
+        double width = layout.getJSONObject("web").getDouble("innerWidth");
+        JSONObject sheet = geometry.optJSONObject("sheet");
+        for (String control : new String[] {"draft", "send"}) {
+            JSONObject box = geometry.optJSONObject(control);
+            JSONObject container = control.equals("draft") ? geometry.optJSONObject("body") : sheet;
+            if (box == null || container == null || !box.getBoolean("hitsCenter")
+                    || box.getDouble("width") <= 0 || box.getDouble("height") <= 0
+                    || box.getDouble("left") < Math.max(0, container.getDouble("left")) - EPS
+                    || box.getDouble("right") > Math.min(width, container.getDouble("right")) + EPS
+                    || box.getDouble("top") < Math.max(0, container.getDouble("top")) - EPS
+                    || box.getDouble("bottom") > Math.min(limit, container.getDouble("bottom")) + EPS) {
+                fail(screen + ": " + control + " must be fully visible and tappable above the IME: " + geometry);
+            }
+        }
+        if (sheet == null || Math.abs(sheet.getDouble("left")) > EPS || Math.abs(sheet.getDouble("right") - width) > EPS
+                || geometry.getBoolean("desktopHint") || geometry.optInt("grips", -1) != 0
+                || geometry.getBoolean("rail")) {
+            fail(screen + ": expected a full-width bottom sheet with only phone controls: " + geometry);
+        }
+        click(COMPOSER_CLOSE);
+    }
+
     /**
      * The maintainer's state (#3157): settings stored by a pre-#3157 build. Written through the
      * durable localStorage (synchronous native write), then the activity is relaunched so the
@@ -668,6 +767,7 @@ public class J26S1LayoutJourney extends SharedAppDockerJourneyTest {
         step("workspace");
         measureHits("3-workspace");
         measureWorkspace("3-workspace", false);
+        measureClosedComposer("3-workspace");
         shot("3-workspace");
 
         step("terminal-columns-and-glyphs");
@@ -678,7 +778,11 @@ public class J26S1LayoutJourney extends SharedAppDockerJourneyTest {
         focusTerminalForIme();
         SystemClock.sleep(1_500);
         measureWorkspace("4-workspace-ime-up", true);
+        measureClosedComposer("4-workspace-ime-up");
         shot("4-workspace-ime-up");
+
+        step("composer-ime-up");
+        measureOpenComposerWithIme();
 
         step("phone-size-persists");
         persistPhoneSize();

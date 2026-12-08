@@ -4,8 +4,9 @@ import org.junit.Test;
 public final class TrustedHostRevisionsTest {
     static final class Memory implements GatewayPairingStore.Repository {
         String value;
+        int writes;
         public String read() { return value; }
-        public void write(String json) { value = json; }
+        public void write(String json) { value = json; writes++; }
     }
     @Test public void floorsSurviveReloadAndNeverCrossAccountOrVault() throws Exception {
         Memory memory = new Memory();
@@ -23,6 +24,20 @@ public final class TrustedHostRevisionsTest {
         Memory memory = new Memory(); memory.value = "broken";
         try { new TrustedHostRevisions(memory).load("google:one", "A".repeat(22)); fail("tampering"); } catch (Exception expected) { }
         assertEquals("broken", memory.value);
+    }
+    @Test public void savingTheInstalledRevisionDoesNotRewriteProtectedStorage() throws Exception {
+        Memory memory = new Memory();
+        String vault = "A".repeat(22), slot = "th-" + "B".repeat(22);
+        new TrustedHostRevisions(wrapper(memory)).save("google:one", vault, slot, 3);
+
+        TrustedHostRevisions recreated = new TrustedHostRevisions(wrapper(memory));
+        recreated.save("google:one", vault, slot, 3);
+        assertEquals(1, memory.writes);
+        assertEquals(3, recreated.load("google:one", vault).getLong(slot));
+
+        recreated.save("google:one", vault, slot, 4);
+        assertEquals(2, memory.writes);
+        assertEquals(4, recreated.load("google:one", vault).getLong(slot));
     }
     @Test public void numericFloorsRefuseFractionsStringsAndUnsafeIntegers() throws Exception {
         for (Object value : new Object[] {1.5, "3", 0L, 9007199254740992L}) {
