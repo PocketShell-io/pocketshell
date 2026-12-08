@@ -476,7 +476,7 @@ describe('Android PocketShellApi platform', () => {
     const result = await created.api.projects.killSession(connected.connectionId!, 'stale-tab-name', {
       backend: 'aplexer', aplexerId: 'main-id',
     });
-    expect(result).toEqual({ ok: true, code: null, error: null });
+    expect(result).toEqual({ ok: true, code: null, error: null, survivors: [] });
     expect(native.execs.some((command) => command.includes("sessions kill -- 'main-id'"))).toBe(true);
     expect(native.execs.some((command) => command.includes("sessions kill -- 'stale-tab-name'"))).toBe(false);
     expect(native.sessions.some((session) => session.id === 'main-id')).toBe(false);

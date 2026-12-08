@@ -1322,7 +1322,7 @@ public abstract class SharedAppDockerJourneyTest {
         awaitJsTrue("!!document.querySelector('.composer textarea.draft')");
         assertEquals("Back keeps the composer draft", "draft kept by back 3140",
                 evalString("document.querySelector('.composer textarea.draft').value"));
-        click("button.rail");
+        click("button[aria-label='Close the prompt panel']");
         awaitJsTrue("!document.querySelector('.composer')");
 
         // A dialog: Back closes the New session dialog, stays in the workspace.
