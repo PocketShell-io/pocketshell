@@ -699,6 +699,25 @@ export function createSshCapability({ vault, emit, logger }) {
       return { requestId };
     },
 
+    // Mirrors SshCapabilityPlugin.sftpRealPath: `~` and `~/…` expand against the
+    // SFTP home, the answer is canonical, and it says whether it is a directory.
+    // Without it `dev:live` could not resolve a folder, so New session failed
+    // before ever reaching the create.
+    async sftpRealPath(options) {
+      const requestId = requiredString(options, 'requestId');
+      const connection = requireConnection(options);
+      const sftp = await sftpOf(connection);
+      const input = requiredString(options, 'path');
+      const home = input === '~' || input.startsWith('~/')
+        ? await sftpCall(sftp, 'realpath', '.').catch((error) => { throw sftpFailure(error); })
+        : null;
+      const expanded = input === '~' ? home : input.startsWith('~/') ? `${home}/${input.slice(2)}` : input;
+      const canonical = await sftpCall(sftp, 'realpath', expanded).catch((error) => { throw sftpFailure(error); });
+      const attributes = await sftpCall(sftp, 'stat', canonical).catch((error) => { throw sftpFailure(error); });
+      return { requestId, connectionId: connection.connectionId, generationId: connection.generationId,
+        path: canonical, isDirectory: attributes.isDirectory() };
+    },
+
     async sftpList(options) {
       const requestId = requiredString(options, 'requestId');
       const connection = requireConnection(options);

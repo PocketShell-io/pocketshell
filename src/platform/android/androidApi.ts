@@ -31,7 +31,7 @@ import { createAndroidAttachments } from './attachments';
 import type { PocketShellApi } from '@ui/app/api';
 import {
   hasGatewayMarker,
-  resolveSessionName, freeSessionNameCommand, reposListCommand,
+  resolveSessionName, sessionTakenAnywhereCommand, FREE_SESSION_NAME_MAX_SUFFIX, reposListCommand,
   parseReposJson, classifyReposFailure, mergeRepos, pathAwareCommand,
   normaliseProjectFolderName, childPath, mkdirCommand, reposCloneCommand, firstNonEmptyLine,
   aplexerRenameCommand, aplexerAckCommand, isAplexerNotFound, isAplexerAckNotFound, sanitisePart,
@@ -43,6 +43,7 @@ import {
   type ConnectResult,
   type HomeResult,
   type HostEntry,
+  type SessionSummary,
   type SshHostTarget,
 } from '@pocketshell/core';
 import { AndroidConnectionHub, type ConnectionJournalEntry, type TofuDecision } from './connectionHub';
@@ -199,6 +200,28 @@ export interface AndroidPlatform {
 export const FORWARD_RESUME_STORAGE_KEY = 'pocketshell.android.forward-resume.v1';
 interface ForwardResumeIntent { name: string; hostname: string; port: number; user: string; hostId: string }
 
+/**
+ * Every name a `unique` create must not land on, read from the host listing.
+ *
+ * The listing is the one view that sees aplexer sessions. `sessions create` is
+ * attach-or-create, so a tmux-only "is it free" check that said yes for a name
+ * an aplexer session already used would attach to that session: the host
+ * answered `created: false` with the open `workspace:tag` and the new-session
+ * dialog refused it with "already open in this folder" (v0.6.0 phone report).
+ * Both the full `workspace:tag` and the bare tag go in, so a candidate collides
+ * however the CLI addresses it.
+ */
+export function listedSessionNames(rows: readonly SessionSummary[]): Set<string> {
+  const taken = new Set<string>();
+  for (const row of rows) {
+    taken.add(row.name);
+    const colon = row.name.lastIndexOf(':');
+    if (colon >= 0) taken.add(row.name.slice(colon + 1));
+    if (row.tag) taken.add(row.tag);
+  }
+  return taken;
+}
+
 export function createAndroidPlatform(deps: AndroidApiDeps): AndroidPlatform {
   let disposed = false;
   let forwards: AndroidForwards | undefined;
@@ -285,6 +308,25 @@ export function createAndroidPlatform(deps: AndroidApiDeps): AndroidPlatform {
   pushGrace();
 
   const exec = (connectionId: string, command: string) => hub.exec(connectionId, command);
+  /**
+   * The smallest name in the `<base>`, `<base>-2`, … walk that no session uses.
+   *
+   * A listed name is skipped without a round trip; an unlisted one is still
+   * asked of every tmux socket, because the listing has been seen to miss tmux
+   * sessions that `has-session` finds (see core `sessionTakenAnywhereCommand`).
+   * The common case — the folder's default session is open — costs the same
+   * single exec the old tmux-only walk did.
+   */
+  const freeUniqueSessionName = async (connectionId: string, base: string, rows: readonly SessionSummary[]): Promise<string> => {
+    const listed = listedSessionNames(rows);
+    for (let suffix = 1; suffix <= FREE_SESSION_NAME_MAX_SUFFIX; suffix += 1) {
+      const candidate = suffix === 1 ? base : `${base}-${suffix}`;
+      if (listed.has(candidate)) continue;
+      const probe = await exec(connectionId, sessionTakenAnywhereCommand(candidate));
+      if (probe.exitCode !== 0) return candidate;
+    }
+    throw new Error('No session name is available.');
+  };
 
   /**
    * A gateway dial: the pairing names the device, the pin and the host's own
@@ -640,21 +682,25 @@ export function createAndroidPlatform(deps: AndroidApiDeps): AndroidPlatform {
       async startSession(connectionId, request) {
         try {
           const folder = await api.sftp.realPath(connectionId, request.folder);
-          const existing = (await hub.sessionsList(connectionId)).find((row) => row.path === folder && !row.agentKind);
+          const rows = await hub.sessionsList(connectionId);
+          const existing = rows.find((row) => row.path === folder && !row.agentKind);
           if (existing && request.namePolicy !== 'unique') return { ok: true, sessionName: existing.name, folder, reused: true, via: 'helper', aplexerId: existing.aplexerId ?? null, error: null, code: null };
           const home = await api.projects.home(connectionId);
           const base = resolveSessionName(request.customName, folder, home.home);
           let name = base;
           if (request.namePolicy === 'unique') {
-            const free = await exec(connectionId, freeSessionNameCommand(base));
-            name = free.stdout.trim();
-            if (free.exitCode !== 0 || !/^[A-Za-z0-9_-]+$/.test(name)) throw new Error('No session name is available.');
+            name = await freeUniqueSessionName(connectionId, base, rows);
+            if (!/^[A-Za-z0-9_-]+$/.test(name)) throw new Error('No session name is available.');
           }
           const controller = hub.controllerOf(connectionId);
           if (!controller) throw new Error('The connection is no longer available.');
           const created = await controller.createSession(name, { cwd: folder });
           if (!created.ok) return { ok: false, sessionName: null, folder, reused: false, via: null, aplexerId: null, error: created.message, code: controller.getSnapshot().uncertainMutation ? 'create-uncertain' : 'create-failed' };
-          return { ok: true, sessionName: created.value.name, folder, reused: !created.value.created, via: created.value.id ? 'aplexer' : 'helper', aplexerId: created.value.id, error: null, code: null };
+          // The CLI answers `workspace:tag`; every listing row (and so every tab)
+          // is named by the bare tag, so the optimistic row must be too or it
+          // shows as a second tab beside the real one.
+          const tag = created.value.name.slice(created.value.name.lastIndexOf(':') + 1);
+          return { ok: true, sessionName: tag, folder, reused: !created.value.created, via: created.value.id ? 'aplexer' : 'helper', aplexerId: created.value.id, error: null, code: null };
         } catch (error) { return { ok: false, sessionName: null, folder: null, reused: false, via: null, aplexerId: null, error: String(error), code: 'create-failed' }; }
       },
       async renameSession(connectionId, from, to, ref) {
