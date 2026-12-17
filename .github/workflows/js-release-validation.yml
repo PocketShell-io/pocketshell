@@ -500,6 +500,7 @@ jobs:
             android/app/build/outputs/js-usage-ports/**
             android/app/build/outputs/androidTest-results/connected/debug/diagnostics-*
             android/app/build/outputs/js-lifecycle/**
+            android/app/build/outputs/js-background-hold/**
             android/app/build/outputs/js-files/**
             android/app/build/outputs/js-settings/**
             android/app/build/outputs/js-voice-settings/**
