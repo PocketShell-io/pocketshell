@@ -221,6 +221,7 @@ jobs:
           tests/scripts/avd-lock-sharing-test.sh
           scripts/test-gradle-output-lock.sh
           tests/scripts/js-fixture-port-lock-test.sh
+          tests/scripts/ci-build-android-debug-test.sh
           tests/scripts/js-first-rewrite-composer-gate-test.sh
           tests/scripts/js-first-rewrite-hotkeys-gate-test.sh
           tests/scripts/shared-app-runner-cleanup-test.sh
@@ -242,8 +243,9 @@ jobs:
           echo 'FAIL: could not fetch the Gradle wrapper distribution after 5 attempts' >&2
           exit 1
 
-      - name: Build Android debug APK
-        run: pnpm build:android:debug
+      # Issue #3226: the first dependency-resolving Gradle call in this job retries a Maven Central 429 / network failure with backoff (the restored Gradle cache can be cold) instead of failing the job.
+      - name: Build Android debug APK (Maven Central 429 guard)
+        run: scripts/ci/build-android-debug.sh
 
       - name: Resolve Android test dependencies with retry (Maven Central 429 guard)
         run: scripts/ci/prefetch-gradle-deps.sh
@@ -455,8 +457,9 @@ jobs:
       - name: Install locked JS dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build Android debug APK
-        run: pnpm build:android:debug
+      # Issue #3226: the first dependency-resolving Gradle call in this job retries a Maven Central 429 / network failure with backoff (the restored Gradle cache can be cold) instead of failing the job.
+      - name: Build Android debug APK (Maven Central 429 guard)
+        run: scripts/ci/build-android-debug.sh
 
       - name: Resolve Android test dependencies with retry (Maven Central 429 guard)
         run: scripts/ci/prefetch-gradle-deps.sh

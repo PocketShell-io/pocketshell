@@ -208,13 +208,15 @@ jobs:
           tests/scripts/avd-lock-sharing-test.sh
           scripts/test-gradle-output-lock.sh
           tests/scripts/js-fixture-port-lock-test.sh
+          tests/scripts/ci-build-android-debug-test.sh
           tests/scripts/js-first-rewrite-composer-gate-test.sh
           tests/scripts/js-first-rewrite-hotkeys-gate-test.sh
           tests/scripts/shared-app-runner-cleanup-test.sh
           scripts/test-docker-test-hygiene.sh
 
-      - name: Build Android debug APK
-        run: pnpm build:android:debug
+      # Issue #3226: no Gradle dependency cache here - retry a Maven Central 429 / network failure with backoff instead of failing the job.
+      - name: Build Android debug APK (Maven Central 429 guard)
+        run: scripts/ci/build-android-debug.sh
 
       - name: Resolve Android test dependencies with retry (Maven Central 429 guard)
         run: scripts/ci/prefetch-gradle-deps.sh

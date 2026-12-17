@@ -191,8 +191,14 @@ jobs:
       - name: Install locked JS dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build Android debug APK
-        run: pnpm build:android:debug
+      # This is the job's first Gradle call and the job restores no Gradle
+      # dependency cache, so the buildscript classpath is fetched live from
+      # Maven Central. Run 50023425697 failed here on a Maven Central 429
+      # before the prefetch guard below could run (issue #3226). The wrapper
+      # retries only that dependency-resolution signature, with backoff, and
+      # never turns a failure into a pass.
+      - name: Build Android debug APK (Maven Central 429 guard)
+        run: scripts/ci/build-android-debug.sh
 
       - name: Resolve Android test dependencies with retry (Maven Central 429 guard)
         run: scripts/ci/prefetch-gradle-deps.sh
