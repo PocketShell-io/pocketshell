@@ -24,6 +24,7 @@ Kotlin `app2` line and takes 0.5.x hotfixes only. Docs that describe `app2`,
 | [js-usage-ports.md](js-usage-ports.md) | JS-first Android provider usage and port forwarding routes, policy ownership, and packaged Docker journey |
 | [settings-sync.md](settings-sync.md) | Optional Google sign-in + end-to-end-encrypted host sync, and the OAuth client registration it is blocked on |
 | [gateway-android-transport.md](gateway-android-transport.md) | Native Android dial through the PocketShell gateway: tunnel, routing token, close codes, host-key pairing (#3086) |
+| [tailscale-integration.md](tailscale-integration.md) | Proposal: reaching hosts over Tailscale — zero-code setup, tailnet-aware failure hint, embedded node (tsnet) option, tradeoffs, recommendation, first step |
 | [diagnostics.md](diagnostics.md) | Shareable JSONL flight recorder for app, connection, network, and action events |
 | [design-language.md](design-language.md) | Termius-inspired visual tokens |
 | [design-system.md](design-system.md) | Codified dark dev-tool design tokens and shared UI primitives |
