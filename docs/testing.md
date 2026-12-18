@@ -122,13 +122,19 @@ host form, and resource status screenshots under
 maintainer visual sign-off. Run it with
 `scripts/agents-pool.sh up 2244`, then run
 `scripts/connected-test.sh key-vault-docker --suffix i2926 --port 2244 --container pocketshell-test-agents-2244 --run-id js2926-local`.
-The account-sync lane (issue #3020) needs no Docker fixture. It selects
+The account-sync lane (issues #3020, #3199) needs no Docker fixture. It selects
 `AccountSyncJourneyTest`, which installs a fake Google sign-in and an
 in-process fake sync API through `GoogleSyncEnvironment` before launch, then
 signs in, reads a desktop-written envelope, syncs through a mid-sync
-conflict, picks a synced host on the home screen and signs out. Its checker
-requires both methods, seven distinct screenshots and a same-run logcat with
-the journey's EVIDENCE line and no ID token. Run it with
+conflict, picks a synced host on the home screen and signs out. Its
+app-session journey (#3199) runs against a fixture that issues app sessions
+(it implements `GoogleSyncEnvironment.AppSessionFixture`; the others stand for
+a backend without sessions and never see the negotiation), with an ID token
+whose hour is thirty seconds and an access token good for fifteen: after the
+hour the app is opened again and is still signed in, and a session revoked on
+the server signs it out while keeping the phone's hosts. Its checker requires
+all three methods, ten distinct screenshots and a same-run logcat with the
+sync journey's EVIDENCE line and no ID token. Run it with
 `scripts/connected-js-account-sync.sh --suffix i3020 --run-id js3020-local`.
 The gateway-docker lane (issue #3086) dials a host registered on the REAL
 PocketShell gateway end to end: its own Docker project (gateway, TLS front,

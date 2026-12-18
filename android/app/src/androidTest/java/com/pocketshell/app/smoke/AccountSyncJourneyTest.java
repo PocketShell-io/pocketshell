@@ -47,6 +47,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -76,6 +77,11 @@ import javax.crypto.spec.SecretKeySpec;
  * must read it, show its hosts, merge its own host in, survive another client
  * writing mid-sync, keep that client's desktop-only fields, and never expose
  * the ID token to the WebView, its storage, or logcat.
+ *
+ * <p>#3199 adds the sign-in's third edge: the backend's app session. Its
+ * journey installs a fixture that issues sessions, an ID token whose hour is
+ * thirty seconds, and asks the same question the phone did: is the user still
+ * signed in once that hour has passed?
  */
 @RunWith(AndroidJUnit4.class)
 public final class AccountSyncJourneyTest {
@@ -85,6 +91,8 @@ public final class AccountSyncJourneyTest {
     private static final long SYNC_TIMEOUT_MILLIS = 120_000;
     /** Unique marker in the fake ID token's signature; must never leave native code. */
     static final String TOKEN_SIGNATURE = "FAKEIDTOKEN3020SIGNATUREdoNotLeak";
+    /** The app-session journey's own evidence line, apart from the sync journey's. */
+    private static final String SESSION_TAG = "PocketshellAppSession";
     private static final String EMAIL = "phone-journey@example.com";
     private static final String PASSPHRASE = "correct horse battery staple";
     private static final String HOSTS_KEY = "pocketshell.android.hosts.v1";
@@ -304,6 +312,125 @@ public final class AccountSyncJourneyTest {
         captureScreenshot("account-sign-in-unavailable.png", "[data-testid=account-sync-message]");
     }
 
+    /**
+     * #3199: the sign-in outlives the ID token's hour. Google's ID token has no
+     * silent renewal on Android, so an hour after the interactive sign-in the
+     * backend refused every sync and the phone signed the user out. The backend
+     * now issues an app session right after that sign-in, and the phone pays
+     * with it from then on, renewing its access token silently. Here the ID
+     * token's hour is thirty seconds long, an access token may be spent for
+     * fifteen, and the user opens the app again once the hour has passed. What
+     * ends the sign-in is the user's own sign-out, or a session the owner
+     * revoked on the server.
+     */
+    @Test
+    public void theSignInOutlivesTheIdTokenHourAndSignOutEndsTheSession() throws Exception {
+        assertTrue("packaged account journey runs on API 35+", Build.VERSION.SDK_INT >= 35);
+        FakeSessionBackend sessions = new FakeSessionBackend();
+        sessions.seed(DESKTOP_ENVELOPE, 3);
+        google = new FakeGoogle(30);
+        GoogleSyncEnvironment.installForTesting(activity -> google, sessions);
+        launchWithLocalHosts(new JSONArray().put(savedHost("phone-box", "192.168.1.9", 2200, "me")));
+
+        openAccountScreen();
+        awaitJsTrue("document.querySelector('[data-testid=account-sync-status]')?.dataset.signedIn === 'false'"
+                + " && !!document.querySelector('[data-testid=account-sign-in]:not([disabled])')");
+        int baselineEntries = authPrefsEntryCount();
+        assertEquals("signed out stores no token entry", 0, baselineEntries);
+
+        // The interactive sign-in opens the app session: the backend issues it
+        // for the ID token, and the phone keeps it in the encrypted sign-in record.
+        tapDomCenter("[data-testid=account-sign-in]");
+        awaitJsTrue("document.querySelector('[data-testid=account-sync-email]')?.textContent.includes("
+                + JSONObject.quote(EMAIL) + ") === true");
+        assertEquals("one interactive account chooser", 1, google.interactive.get());
+        awaitBackend(() -> sessions.count("POST", "/auth/app/session") == 1, "the session being opened");
+        assertEquals("the session is stored next to the ID token, as one more encrypted entry",
+                baselineEntries + 2, authPrefsEntryCount());
+        assertFalse("the session is encrypted at rest", authPrefsXml().contains(FakeSessionBackend.FAMILY));
+        assertNoSessionInWebView("after sign-in", sessions);
+
+        // A sync inside the hour, paid with the session's access token.
+        setValue("[data-testid=account-sync-passphrase]", PASSPHRASE);
+        tapDomCenter("[data-testid=account-sync-now]");
+        awaitSyncMessage("ok");
+        assertEquals(1, sessions.puts.size());
+        assertPaidWithTheAccessToken(sessions, 0, "after the sign-in");
+
+        // Another device adds a host while the hour passes. From the ID token's
+        // expiry on, the backend refuses it, as Google's authorizer would.
+        int accountHosts = decrypt(sessions.account()).getJSONArray("hosts").length();
+        sessions.writeElsewhere(encrypt(new JSONObject().put("hosts", new JSONArray(decrypt(sessions.account()).getJSONArray("hosts").toString())
+                .put(new JSONObject().put("name", "web-box").put("hostname", "web.example.org").put("port", 22).put("user", "w"))).toString()));
+        long expiryDeadline = SystemClock.uptimeMillis() + 90_000;
+        while (!google.idTokenExpired()) {
+            assertTrue("the ID token never expired", SystemClock.uptimeMillis() < expiryDeadline);
+            Thread.sleep(250);
+        }
+        Thread.sleep(1_000);
+        int afterTheHour = sessions.requests.size();
+
+        // After the hour the user opens the app again: still signed in, no
+        // account chooser, and the host the other device added arrives.
+        scenario.close();
+        launchWithLocalHosts(new JSONArray().put(savedHost("phone-box", "192.168.1.9", 2200, "me")));
+        openAccountScreen();
+        awaitJsTrue("document.querySelector('[data-testid=account-sync-email]')?.textContent.includes("
+                + JSONObject.quote(EMAIL) + ") === true");
+        setValue("[data-testid=account-sync-passphrase]", PASSPHRASE);
+        tapDomCenter("[data-testid=account-sync-now]");
+        awaitSyncMessageText("ok", "Synced: " + (accountHosts + 1) + " hosts in your account.");
+        awaitJsTrue("!!document.querySelector('[data-testid=account-sync-host-web-box]')");
+        assertEquals("no Google UI again", 1, google.interactive.get());
+        assertEquals("still signed in", "true",
+                evalString("document.querySelector('[data-testid=account-sync-status]')?.dataset.signedIn"));
+        assertPaidWithTheAccessToken(sessions, afterTheHour, "after the hour");
+        assertTrue("the access token was renewed silently on the way: " + sessions.refreshes, sessions.refreshes >= 1);
+        assertNoSessionInWebView("after the hour", sessions);
+        captureScreenshot("account-session-after-the-hour.png", "[data-testid=account-sync-message]");
+
+        // Sign-out ends the session on the backend too, and forgets it on the phone.
+        awaitJsTrue("!!document.querySelector('[data-testid=account-sign-out]:not([disabled])')");
+        tapDomCenter("[data-testid=account-sign-out]");
+        awaitJsTrue("document.querySelector('[data-testid=account-sync-status]')?.dataset.signedIn === 'false'");
+        assertEquals("sign-out ends the session on the backend", 1, sessions.logouts);
+        assertEquals("the session is ended with its own access token", FakeSessionBackend.ACCESS_TOKEN,
+                sessions.logoutCredential());
+        assertEquals("sign-out deletes the encrypted entries", baselineEntries, authPrefsEntryCount());
+        assertEquals("sign-out forgets the Credential Manager account", 1, google.cleared.get());
+
+        // A session the owner revoked on the server ends the same way. The next
+        // request that needs it has nothing to renew with, and the phone is
+        // signed out; what the phone saved on its own is not the session's to take.
+        awaitJsTrue("!!document.querySelector('[data-testid=account-sign-in]:not([disabled])')");
+        tapDomCenter("[data-testid=account-sign-in]");
+        awaitJsTrue("document.querySelector('[data-testid=account-sync-email]')?.textContent.includes("
+                + JSONObject.quote(EMAIL) + ") === true");
+        assertEquals("a second sign-in is a second account chooser", 2, google.interactive.get());
+        awaitBackend(() -> sessions.count("POST", "/auth/app/session") == 2, "the second session being opened");
+        int refreshesBeforeRevoke = sessions.refreshes;
+        sessions.revoke();
+        setValue("[data-testid=account-sync-passphrase]", PASSPHRASE);
+        tapDomCenter("[data-testid=account-sync-now]");
+        awaitJsTrue("document.querySelector('[data-testid=account-settings-screen]')?.dataset.syncBusy === 'idle'"
+                + " && document.querySelector('[data-testid=account-sync-status]')?.dataset.signedIn === 'false'");
+        assertEquals("the phone tried once to renew the revoked session, and was refused",
+                refreshesBeforeRevoke + 1, sessions.refreshes);
+        assertEquals("a refused renewal leaves nothing stored", baselineEntries, authPrefsEntryCount());
+        assertTrue("the hosts saved on this phone are kept",
+                evalString("localStorage.getItem('" + HOSTS_KEY + "')").contains("phone-box"));
+        captureScreenshot("account-session-revoked.png", "[data-testid=account-sync-message]");
+
+        assertNoTokenInLogcat();
+        assertNoSessionInLogcat(sessions);
+        Log.i(SESSION_TAG, "EVIDENCE " + new JSONObject()
+                .put("requests", sessions.requests.size())
+                .put("uploads", sessions.puts.size())
+                .put("refreshes", sessions.refreshes)
+                .put("logouts", sessions.logouts)
+                .put("hostsAfterTheHour", accountHosts + 1));
+    }
+
     // ---- journey steps ------------------------------------------------------
 
     private void launchWithLocalHosts(JSONArray hosts) throws Exception {
@@ -379,13 +506,64 @@ public final class AccountSyncJourneyTest {
     }
 
     private void assertNoTokenInLogcat() throws Exception {
+        String logcat = appLogcat();
+        assertFalse("logcat must not contain the ID token", logcat.contains(TOKEN_SIGNATURE));
+        assertFalse("logcat must not contain the token payload", logcat.contains(google.payloadSegment));
+        assertFalse("logcat must not contain the sync passphrase", logcat.contains(PASSPHRASE));
+    }
+
+    /** logcat lines of this app's process only: another run's lines are not this run's evidence. */
+    private String appLogcat() throws Exception {
         String pid = shell("pidof " + targetContext().getPackageName()).trim();
         assertTrue("the app process must be running: " + pid, pid.matches("\\d+"));
         String logcat = shell("logcat -d -v brief --pid=" + pid);
         assertTrue("same-run app logcat must be readable", !logcat.isEmpty());
-        assertFalse("logcat must not contain the ID token", logcat.contains(TOKEN_SIGNATURE));
-        assertFalse("logcat must not contain the token payload", logcat.contains(google.payloadSegment));
-        assertFalse("logcat must not contain the sync passphrase", logcat.contains(PASSPHRASE));
+        return logcat;
+    }
+
+    /** Neither the ID token nor any token of the app session reached the WebView or its storage. */
+    private void assertNoSessionInWebView(String when, FakeSessionBackend sessions) throws Exception {
+        assertNoTokenInWebView(when);
+        String dump = evalString("JSON.stringify({local: Object.entries(localStorage), session: Object.entries(sessionStorage),"
+                + " html: document.documentElement.outerHTML, cookie: document.cookie})");
+        for (String token : sessions.tokens) {
+            assertFalse("WebView state must not contain an app session token " + when, dump.contains(token));
+        }
+    }
+
+    private void assertNoSessionInLogcat(FakeSessionBackend sessions) throws Exception {
+        String logcat = appLogcat();
+        for (String token : sessions.tokens) {
+            assertFalse("logcat must not contain an app session token", logcat.contains(token));
+        }
+    }
+
+    /**
+     * From {@code from} on, every request was paid with the session's access
+     * token, and there was one. The session's own creation and renewal under
+     * {@code /auth/app/} are excluded: the ID token and the refresh token pay
+     * for those.
+     */
+    private static void assertPaidWithTheAccessToken(FakeSessionBackend sessions, int from, String when) {
+        List<FakeSessionBackend.Request> seen = new ArrayList<>();
+        List<FakeSessionBackend.Request> all = new ArrayList<>(sessions.requests);
+        for (int index = from; index < all.size(); index += 1) {
+            if (!all.get(index).path().startsWith("/auth/app/")) seen.add(all.get(index));
+        }
+        assertFalse("the phone asked the backend nothing " + when, seen.isEmpty());
+        for (FakeSessionBackend.Request request : seen) {
+            assertEquals("every request " + when + " is paid with the access token: " + request,
+                    FakeSessionBackend.ACCESS_TOKEN, request.credential());
+        }
+    }
+
+    /** The sync backend answers in-process; a request is still made only once the app gets to it. */
+    private void awaitBackend(Supplier<Boolean> condition, String what) throws Exception {
+        long deadline = SystemClock.uptimeMillis() + WAIT_TIMEOUT_MILLIS;
+        while (!condition.get()) {
+            assertTrue("the sync backend never saw " + what, SystemClock.uptimeMillis() < deadline);
+            Thread.sleep(100);
+        }
     }
 
     private File authPrefsFile() {
@@ -462,25 +640,44 @@ public final class AccountSyncJourneyTest {
 
     // ---- fake edges ----------------------------------------------------------
 
-    /** Google's account chooser: a scripted ID token for one account. */
+    /**
+     * Google's account chooser: a scripted ID token for one account, a fresh
+     * one on every sign-in, living an hour from then, or the {@code seconds} a
+     * journey gives it (#3199).
+     */
     static final class FakeGoogle implements GoogleSyncSession.SignInProvider {
         final AtomicInteger interactive = new AtomicInteger();
         final AtomicInteger cleared = new AtomicInteger();
-        final String token;
-        final String payloadSegment;
+        private final long idTokenSeconds;
+        volatile String token;
+        volatile String payloadSegment;
+        private volatile long expiresAtEpochSeconds;
         volatile SyncAuthException failure;
 
         FakeGoogle() {
-            long exp = System.currentTimeMillis() / 1000L + 3600L;
-            payloadSegment = b64url("{\"sub\":\"journey-sub-3020\",\"email\":\"" + EMAIL + "\",\"exp\":" + exp + "}");
-            token = b64url("{\"alg\":\"RS256\",\"typ\":\"JWT\"}") + "." + payloadSegment + "." + TOKEN_SIGNATURE;
+            this(3600L);
+        }
+
+        FakeGoogle(long idTokenSeconds) {
+            this.idTokenSeconds = idTokenSeconds;
         }
 
         @Override
         public String obtainIdToken() throws SyncAuthException {
             interactive.incrementAndGet();
             if (failure != null) throw failure;
-            return token;
+            synchronized (this) {
+                expiresAtEpochSeconds = System.currentTimeMillis() / 1000L + idTokenSeconds;
+                payloadSegment = b64url("{\"sub\":\"journey-sub-3020\",\"email\":\"" + EMAIL + "\",\"exp\":"
+                        + expiresAtEpochSeconds + "}");
+                token = b64url("{\"alg\":\"RS256\",\"typ\":\"JWT\"}") + "." + payloadSegment + "." + TOKEN_SIGNATURE;
+                return token;
+            }
+        }
+
+        /** The ID token's {@code exp} has passed: the backend's authorizer refuses it from here on. */
+        synchronized boolean idTokenExpired() {
+            return System.currentTimeMillis() / 1000L >= expiresAtEpochSeconds;
         }
 
         @Override
@@ -570,6 +767,178 @@ public final class AccountSyncJourneyTest {
             } catch (Exception error) {
                 return new GoogleSyncSession.Response(400, "{\"message\":\"bad request\"}");
             }
+        }
+    }
+
+    /**
+     * The pocketshell-sync API with app sessions (#3199): the JWT authorizer
+     * reduced to "the Bearer token is the one Google issued and its hour has
+     * not passed", the session routes issuing rotating pairs, and the
+     * {@code /app} mirror of the settings slot taking the access token the
+     * backend itself issued. Only the last pair is current: a rotated-out
+     * token is dead the moment its successor exists, and {@link #revoke()} ends
+     * the session as its owner can.
+     */
+    final class FakeSessionBackend implements GoogleSyncSession.Transport, GoogleSyncEnvironment.AppSessionFixture {
+        /** The family every token of this backend carries; it must never leave native code. */
+        static final String FAMILY = "journeyAppSession0000000";
+        static final String ACCESS_TOKEN = "access token";
+        private static final String ID_TOKEN = "id token";
+        /**
+         * An access token lives this long; the phone renews one a minute before
+         * it expires, so it may be spent for fifteen seconds. Every journey
+         * crosses that line and must renew silently, as a phone does each
+         * quarter hour.
+         */
+        private static final int ACCESS_TOKEN_SECONDS = 75;
+
+        /** One request as the backend saw it: which route, and what paid for it. */
+        record Request(String method, String path, String credential) {
+        }
+
+        record Put(int baseVersion, String data) {
+        }
+
+        final List<Request> requests = Collections.synchronizedList(new ArrayList<>());
+        final List<Put> puts = Collections.synchronizedList(new ArrayList<>());
+        /** Every token this backend issued, for the leak checks. */
+        final List<String> tokens = Collections.synchronizedList(new ArrayList<>());
+        int logouts;
+        int refreshes;
+        private boolean revoked;
+        private String data;
+        private int version;
+        private int issued;
+        private String refreshToken;
+        private String accessToken;
+
+        synchronized void seed(String envelope, int atVersion) {
+            data = envelope;
+            version = atVersion;
+        }
+
+        /** Another device writes the account on the current version. */
+        synchronized void writeElsewhere(String envelope) {
+            data = envelope;
+            version += 1;
+        }
+
+        /** The owner ends the session on the server: nothing of it is current any more. */
+        synchronized void revoke() {
+            revoked = true;
+        }
+
+        /** The account as it stands, for a journey writing it from "another device". */
+        synchronized String account() {
+            return data;
+        }
+
+        int count(String method, String path) {
+            int found = 0;
+            synchronized (requests) {
+                for (Request request : requests) {
+                    if (request.method().equals(method) && request.path().equals(path)) found += 1;
+                }
+            }
+            return found;
+        }
+
+        /** What paid for the last logout; null when there was none. */
+        String logoutCredential() {
+            synchronized (requests) {
+                for (int index = requests.size() - 1; index >= 0; index -= 1) {
+                    Request request = requests.get(index);
+                    if (request.path().equals("/app/logout")) return request.credential();
+                }
+            }
+            return null;
+        }
+
+        @Override
+        public synchronized GoogleSyncSession.Response send(String method, String url, Map<String, String> headers, String body) {
+            String path = url.replaceFirst("^https://[^/]+", "");
+            String credential = credential(headers.get("Authorization"));
+            requests.add(new Request(method, path, credential));
+            switch (path) {
+                case "/auth/app/session": {
+                    if (!ID_TOKEN.equals(credential)) return refused();
+                    return pair(201);
+                }
+                case "/auth/app/refresh": {
+                    refreshes += 1;
+                    if (revoked || refreshToken == null || !("{\"refresh_token\":\"" + refreshToken + "\"}").equals(body)) {
+                        return new GoogleSyncSession.Response(401, "{\"error\":\"invalid_token\"}");
+                    }
+                    return pair(200);
+                }
+                case "/app/logout": {
+                    logouts += 1;
+                    return new GoogleSyncSession.Response(204, "");
+                }
+                default: {
+                    boolean app = path.startsWith("/app/");
+                    if (!(app ? ACCESS_TOKEN : ID_TOKEN).equals(credential)) return refused();
+                    return settings(method, app ? path.substring("/app".length()) : path, body);
+                }
+            }
+        }
+
+        /** The settings slot: what the phone reads and writes, behind whichever authorizer paid. */
+        private GoogleSyncSession.Response settings(String method, String route, String body) {
+            if (!"/settings/main".equals(route)) return new GoogleSyncSession.Response(404, "{\"message\":\"no route\"}");
+            try {
+                if ("GET".equals(method)) {
+                    if (data == null) return new GoogleSyncSession.Response(404, "{\"message\":\"not found\"}");
+                    return new GoogleSyncSession.Response(200, new JSONObject().put("slot", "main").put("version", version)
+                            .put("data", data).toString());
+                }
+                JSONObject put = new JSONObject(body);
+                if (put.getInt("version") != version) {
+                    return new GoogleSyncSession.Response(409, new JSONObject().put("message", "version conflict")
+                            .put("currentVersion", version).toString());
+                }
+                puts.add(new Put(put.getInt("version"), put.getString("data")));
+                data = put.getString("data");
+                version += 1;
+                return new GoogleSyncSession.Response(200, new JSONObject().put("slot", "main").put("version", version).toString());
+            } catch (Exception error) {
+                return new GoogleSyncSession.Response(400, "{\"message\":\"bad request\"}");
+            }
+        }
+
+        /** Issue the next pair; from now on only its access token is current. */
+        private GoogleSyncSession.Response pair(int status) {
+            issued += 1;
+            refreshToken = token("psr_", issued);
+            accessToken = token("psa_", issued);
+            tokens.add(refreshToken);
+            tokens.add(accessToken);
+            try {
+                return new GoogleSyncSession.Response(status, new JSONObject().put("token_id", "journey-session-0001")
+                        .put("account_id", "google:journey-sub-3020").put("refresh_token", refreshToken).put("access_token", accessToken)
+                        .put("token_type", "Bearer").put("expires_in", ACCESS_TOKEN_SECONDS)
+                        .put("expires_at", System.currentTimeMillis() / 1000L + ACCESS_TOKEN_SECONDS).toString());
+            } catch (org.json.JSONException impossible) {
+                throw new IllegalStateException(impossible);
+            }
+        }
+
+        private static String token(String prefix, int number) {
+            return prefix + FAMILY + "_" + String.format(Locale.ROOT, "%043d", (long) number);
+        }
+
+        /** What paid for a request: the ID token while its hour lasts, the current access token, or nothing known. */
+        private String credential(String authorization) {
+            if (authorization == null) return "none";
+            if (!revoked && accessToken != null && authorization.equals("Bearer " + accessToken)) return ACCESS_TOKEN;
+            if (google.token != null && authorization.equals("Bearer " + google.token)) {
+                return google.idTokenExpired() ? "expired ID token" : ID_TOKEN;
+            }
+            return "unknown";
+        }
+
+        private static GoogleSyncSession.Response refused() {
+            return new GoogleSyncSession.Response(401, "{\"message\":\"Unauthorized\"}");
         }
     }
 

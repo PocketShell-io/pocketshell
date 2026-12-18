@@ -59,7 +59,9 @@ backend's `/app/*` routes (`GoogleSyncSession`). Only a refresh the backend
 refuses signs out — a revoked or replayed session, an owner revoke, or the
 user's own sign-out, which also ends the session on the backend. A refresh
 that fails on the network keeps the session and falls back to the ID token
-while that is still valid. The backend contract is pocketshell-sync
+while that is still valid; one that ends without an answer is asked for again
+at once, inside the backend's 30-second window for a lost answer (a later
+retry would read as a replay). The backend contract is pocketshell-sync
 `docs/APP-SESSIONS.md`. A sign-in also revives what a lost one stranded:
 `AndroidConnectionHub.waitingForSignIn()` lists the gateway connections whose
 reconnect stopped for want of a sign-in, and the platform's `sync.login`

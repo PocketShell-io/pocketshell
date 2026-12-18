@@ -4,6 +4,17 @@ PocketShell automatically reconnects only for visible, active SSH terminal
 screens after an unexpected transport drop. The remote session is owned by
 aplexer and remains independent of the phone's SSH transport.
 
+## 0.6.0 on `main`
+
+Core's `ConnectionController` owns the ladder through its `retryDelaysMs`
+option, and Android sets it to the 0.4.x rungs `[0, 1, 2, 5, 10, 20, 30, 30]` s
+(`src/session/reconnectLadder.ts`, #3160): eight dials and 98 s of patience,
+where 0.5.x stopped after five. A refusal that redialling cannot heal (a
+refused login, a sign-in the gateway will not take) still ends the ladder after
+one dial. Background grace is core's policy, carried on Android by
+`BackgroundHold` ([architecture.md](architecture.md)). The sections below
+describe `release/0.5.x`.
+
 ## Foreground drop (U-7: `ReconnectController`)
 
 `ReconnectController` owns a fixed retry ladder: immediate retry (0 ms — the

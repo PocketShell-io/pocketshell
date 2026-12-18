@@ -150,6 +150,14 @@ public final class GoogleSyncSession {
     static final long SESSION_UPGRADE_BACKOFF_SECONDS = 300L;
     /** After a refresh failed on the network, wait this long before trying again. */
     static final long REFRESH_RETRY_BACKOFF_SECONDS = 60L;
+    /**
+     * The backend honours the refresh token a rotation retired for 30 s (a
+     * lost answer retried). So an attempt that ended without a verdict is
+     * sent again at once, this many times in all: the transport's read
+     * timeout is 15 s, and a retry outside the window reads as a replay and
+     * ends the sign-in.
+     */
+    static final int REFRESH_ATTEMPTS = 3;
     /** The app session's routes: {@code /me} is spent as {@code /app/me} with the access token. */
     static final String APP_ROUTE_PREFIX = "/app";
     static final String SESSION_CREATE_PATH = "/auth/app/session";
@@ -600,8 +608,7 @@ public final class GoogleSyncSession {
         synchronized (authentication) { epoch = authentication.credentialEpoch; }
         Response response;
         try {
-            response = transport.send("POST", apiBaseUrl + SESSION_REFRESH_PATH,
-                    Collections.unmodifiableMap(jsonHeaders(null)), refreshBody(session.refreshToken));
+            response = sendRefresh(session);
         } catch (IOException error) {
             throw refreshFailed(epoch, error.getClass().getSimpleName());
         }
@@ -625,6 +632,28 @@ public final class GoogleSyncSession {
         }
         timing("backend app session refreshed");
         return rotated;
+    }
+
+    /**
+     * The refresh POST, sent again at once when an attempt ended without a
+     * verdict. The backend honours the token an attempt retires for thirty
+     * seconds: when its answer was lost, the same token must reach it again
+     * inside that window, or the next attempt reads as a replay and ends the
+     * sign-in. A refusal to connect is not retried here: nothing reached the
+     * backend, so nothing was retired.
+     */
+    private Response sendRefresh(AppSession session) throws IOException, SyncAuthException {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return transport.send("POST", apiBaseUrl + SESSION_REFRESH_PATH,
+                        Collections.unmodifiableMap(jsonHeaders(null)), refreshBody(session.refreshToken));
+            } catch (IOException error) {
+                boolean neverReachedTheBackend = error instanceof java.net.ConnectException
+                        || error instanceof java.net.UnknownHostException
+                        || error instanceof java.net.NoRouteToHostException;
+                if (attempt >= REFRESH_ATTEMPTS || neverReachedTheBackend) throw error;
+            }
+        }
     }
 
     /** The backend's answer to a creation or refresh: the next pair, or null when it is not one. */

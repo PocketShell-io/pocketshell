@@ -83,6 +83,12 @@ const SHORT_GRACE_MS = 30_000;
 const REATTACH_DEADLINE_MS = 25_000;
 /** The network takes a few seconds to come back after airplane mode. */
 const NETWORK_RETURN_REATTACH_MS = 45_000;
+/**
+ * The 0.4.x reconnect ladder (pocketshell #1654), Android's again since
+ * #3160: eight dials over 98 s, so a reconnect on an unusable network gives
+ * up only then. Every wait that needs the give-up holds past all of it.
+ */
+const LADDER_GIVE_UP_MS = 130_000;
 
 function validateArgs() {
   for (const [name, value] of Object.entries({ '--serial': SERIAL, '--package': PKG, '--port': PORT, '--container': CONTAINER })) {
@@ -820,15 +826,16 @@ async function networkReturn(name) {
   await sleep(SHORT_GRACE_MS + 8_000);
   // The network is not usable for the first seconds after the return (on a
   // phone: radio wake-up, VPN reconnect, Android lifting the app's background
-  // block, during which DNS refuses at once). Every dial fails fast, so the
-  // short reconnect ladder gives up; then the network comes back.
+  // block, during which DNS refuses at once). Every dial fails fast, and the
+  // ladder gives up once it has spent all eight of them; then the network
+  // comes back.
   setAirplaneMode(true);
   try {
     await waitDevice(() => /unreachable/i.test(shell(`nc -w 2 ${HOST} ${PORT} </dev/null 2>&1; true`)), 'the device network to be unreachable', 20_000);
     returnToApp();
     const returned = Date.now();
     await samePage(before);
-    await page.waitFor(`${BANNER}.includes('Could not reconnect')`, 'the reconnect ladder giving up while the network is unusable', 30_000);
+    await page.waitFor(`${BANNER}.includes('Could not reconnect')`, 'the reconnect ladder giving up while the network is unusable', LADDER_GIVE_UP_MS);
     result.gaveUpAfterMs = Date.now() - returned;
     result.gaveUpBanner = await page.eval(BANNER);
     screenshot(`${name}-gave-up`);
@@ -892,15 +899,16 @@ async function restoredTab(name) {
     await waitDevice(() => /unreachable/i.test(shell(`nc -w 2 ${HOST} ${PORT} </dev/null 2>&1; true`)), 'the device network to be unreachable', 20_000);
     returnToApp();
     await samePage(before);
-    await page.waitFor(`!!${VISIBLE_RECONNECT}`, 'a visible Reconnect while the network is still down', 45_000);
+    await page.waitFor(`!!${VISIBLE_RECONNECT}`, 'a visible Reconnect while the network is still down', LADDER_GIVE_UP_MS);
     result.stranded = await page.eval(`({ paneFailed: document.querySelector('[data-testid=pane-open-failed]')?.innerText ?? null,
       banner: ${BANNER}, terminal: ${VISIBLE_TERMINAL} })`);
     screenshot(`${name}-offline-reconnect-visible`);
     // Tapping it while the network is still down fails honestly: the reason
-    // and the button stay, nothing is left half-open.
+    // and the button stay, nothing is left half-open. The tap spends a whole
+    // ladder before it fails, so wait for all of it.
     await page.eval(`${VISIBLE_RECONNECT}.click(); true`);
     await sleep(8_000);
-    await page.waitFor(`!!${VISIBLE_RECONNECT} && !${VISIBLE_RECONNECT}.disabled`, 'Reconnect still offered after a failed tap', 30_000);
+    await page.waitFor(`!!${VISIBLE_RECONNECT} && !${VISIBLE_RECONNECT}.disabled`, 'Reconnect still offered after a failed tap', LADDER_GIVE_UP_MS);
     result.afterOfflineTap = await page.eval(`({ paneFailed: document.querySelector('[data-testid=pane-open-failed]')?.innerText ?? null,
       banner: ${BANNER}, reconnectText: ${VISIBLE_RECONNECT}?.innerText ?? null })`);
     result.reconnectShown = true;

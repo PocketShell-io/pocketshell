@@ -369,7 +369,10 @@ public final class AppSessionTest {
         assertEquals(backend.idToken, store.idToken);
         assertTrue(session.status().signedIn);
 
-        // Too soon after the failure the refresh is not retried; after the pause it is.
+        // An attempt that ended without a verdict is sent again at once, for the
+        // backend's leeway; then the refresh is left alone until the pause is over.
+        long attempts = count("/auth/app/refresh");
+        assertEquals("asked again at once, as a lost answer would need", GoogleSyncSession.REFRESH_ATTEMPTS, attempts);
         backend.offline = false;
         now += 10;
         try {
@@ -378,11 +381,41 @@ public final class AppSessionTest {
         } catch (SyncAuthException expected) {
             assertEquals(SyncAuthException.NETWORK, expected.code);
         }
-        assertEquals("inside the pause the backend is not asked again", 1L, count("/auth/app/refresh"));
+        assertEquals("inside the pause the backend is not asked again", attempts, count("/auth/app/refresh"));
         now += GoogleSyncSession.REFRESH_RETRY_BACKOFF_SECONDS;
         assertEquals(200, session.request("GET", "main", null).status);
-        assertEquals(2L, count("/auth/app/refresh"));
+        assertEquals(attempts + 1, count("/auth/app/refresh"));
         assertEquals(access(102), stored().accessToken);
+    }
+
+    @Test
+    public void aRefreshWhoseAnswerWasLostIsAskedForAgainAtOnceInsideTheLeeway() throws Exception {
+        signIn(3600);
+        now += 900;
+        backend.loseNextAnswer = true;
+
+        assertEquals(200, session.request("GET", "main", null).status);
+        assertEquals("the lost answer was asked for again at once", 2L, count("/auth/app/refresh"));
+        assertEquals("both attempts carried the same token: the first retired it, the second is the retry",
+                backend.refreshTokens.get(0), backend.refreshTokens.get(1));
+        assertTrue(backend.refreshTokens.get(1).contains(secret(101)));
+        assertEquals("the retry's pair is the one stored", access(103), stored().accessToken);
+        assertEquals("Bearer " + access(103), backend.requests.get(backend.requests.size() - 1).authorization);
+    }
+
+    @Test
+    public void aRefreshThatCouldNotConnectIsNotSentAgainAtOnce() throws Exception {
+        signIn(3600);
+        now += 3600 + 900; // past the ID token too: there is no fallback bearer here
+        backend.connectRefused = true;
+        try {
+            session.request("GET", "main", null);
+            fail("offline is offline");
+        } catch (SyncAuthException expected) {
+            assertEquals(SyncAuthException.NETWORK, expected.code);
+        }
+        assertEquals("nothing reached the backend, so nothing was retired: one attempt", 1, backend.refreshes);
+        assertEquals("the session is kept", access(101), stored().accessToken);
     }
 
     @Test
@@ -393,8 +426,12 @@ public final class AppSessionTest {
 
         assertEquals(200, session.request("GET", "main", null).status);
 
-        assertEquals(list("POST /auth/app/session", "POST /auth/app/refresh", "GET /settings/main"), paths());
-        assertEquals("Bearer " + backend.idToken, backend.requests.get(2).authorization);
+        // Asked again at once first (a lost answer would need it), then the ID token carries the request.
+        List<String> expected = new ArrayList<>(List.of("POST /auth/app/session"));
+        for (int attempt = 0; attempt < GoogleSyncSession.REFRESH_ATTEMPTS; attempt++) expected.add("POST /auth/app/refresh");
+        expected.add("GET /settings/main");
+        assertEquals(expected, paths());
+        assertEquals("Bearer " + backend.idToken, backend.requests.get(expected.size() - 1).authorization);
         assertEquals(access(101), stored().accessToken);
         assertTrue(session.status().signedIn);
     }
@@ -641,6 +678,16 @@ public final class AppSessionTest {
         long access = 100;
         /** Another holder rotates again right after this phone's next refresh. */
         long stealAfterRefresh = -1;
+        /** The rotation goes through, but its answer never reaches the phone. */
+        boolean loseNextAnswer;
+        /** The phone cannot even connect for a refresh. */
+        boolean connectRefused;
+        /** The backend's leeway: how long a retired refresh token is still taken as a lost answer's retry. */
+        static final long LEEWAY_SECONDS = 30L;
+        String retiredToken;
+        long retiredAt;
+        /** The body of every refresh attempt, in order. */
+        final List<String> refreshTokens = new ArrayList<>();
         boolean sessions = true;
         boolean offline;
         boolean offlineRefreshOnly;
@@ -666,13 +713,26 @@ public final class AppSessionTest {
             }
             if (path.equals("/auth/app/refresh")) {
                 refreshes += 1;
+                refreshTokens.add(body);
                 store.log.add("refresh");
+                if (connectRefused) throw new java.net.ConnectException("Connection refused");
                 if (refreshStatus != 200) return new GoogleSyncSession.Response(refreshStatus, "{\"error\":\"rate_limited\"}");
                 if (refreshBody != null) return new GoogleSyncSession.Response(200, refreshBody);
-                if (!("{\"refresh_token\":\"" + refresh(refresh) + "\"}").equals(body)) {
+                boolean current = presented(refresh(refresh)).equals(body);
+                // The backend's leeway: the token the last rotation retired, just now.
+                boolean retry = !current && presented(retiredToken).equals(body) && now - retiredAt <= LEEWAY_SECONDS;
+                if (!current && !retry) {
                     return new GoogleSyncSession.Response(401, "{\"error\":\"invalid_token\"}");
                 }
-                return new GoogleSyncSession.Response(200, pair());
+                // This call retires the presented token, or on a retry the one the lost answer carried.
+                retiredToken = refresh(refresh);
+                if (current) retiredAt = now; // a retry leaves the window where it started
+                String answer = pair();
+                if (loseNextAnswer) {
+                    loseNextAnswer = false;
+                    throw new IOException("Connection reset");
+                }
+                return new GoogleSyncSession.Response(200, answer);
             }
             if (path.equals("/app/logout")) {
                 logouts += 1;
@@ -705,6 +765,10 @@ public final class AppSessionTest {
             if (method.equals("GET") && path.equals("/vault/status")) return new GoogleSyncSession.Response(200, "{\"status\":\"absent\"}");
             if (method.equals("POST") && path.equals("/vault/verify")) return new GoogleSyncSession.Response(200, "{\"ok\":true}");
             return new GoogleSyncSession.Response(404, "{\"message\":\"Not Found\"}");
+        }
+
+        private static String presented(String refreshToken) {
+            return "{\"refresh_token\":\"" + refreshToken + "\"}";
         }
 
         /** Issue the next pair; from now on only it is accepted. */

@@ -198,6 +198,7 @@ LANES = (
             {
                 "googleSignInSyncsDesktopHostsKeepsCrossClientFieldsAndSignOutClearsToken",
                 "unavailableGoogleSignInExplainsWhichPackageNeedsRegistering",
+                "theSignInOutlivesTheIdTokenHourAndSignOutEndsTheSession",
             }
         ),
     ),

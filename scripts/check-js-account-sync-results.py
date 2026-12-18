@@ -34,6 +34,8 @@ REQUIRED_METHODS = frozenset(
     {
         "googleSignInSyncsDesktopHostsKeepsCrossClientFieldsAndSignOutClearsToken",
         "unavailableGoogleSignInExplainsWhichPackageNeedsRegistering",
+        # #3199: the app session outlives the ID token's hour; sign-out ends it.
+        "theSignInOutlivesTheIdTokenHourAndSignOutEndsTheSession",
     }
 )
 REQUIRED_SCREENSHOTS = frozenset(
@@ -47,6 +49,9 @@ REQUIRED_SCREENSHOTS = frozenset(
         "account-untick-one-shot.png",
         "account-after-sign-out.png",
         "account-sign-in-unavailable.png",
+        # #3199: the sync that still worked after the ID token's hour, and the session its owner revoked.
+        "account-session-after-the-hour.png",
+        "account-session-revoked.png",
     }
 )
 # The fake ID token's signature (AccountSyncJourneyTest.TOKEN_SIGNATURE).
