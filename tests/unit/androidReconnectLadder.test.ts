@@ -138,10 +138,11 @@ describe('Android reconnect ladder and sign-in revival (#3160, #3199)', () => {
     } as unknown as ConnectionSnapshot;
   }
 
-  it('names exactly the connections that stopped for want of a sign-in, with terminals open', () => {
+  it('names exactly the connections that stopped for want of a sign-in, terminals or not', () => {
     expect(waitingForSignIn(lostWith('sign_in_required', 1))).toBe(true);
     expect(waitingForSignIn(lostWith('sign_in_required', 2))).toBe(true);
-    expect(waitingForSignIn(lostWith('sign_in_required', 0))).toBe(false);
+    // The user leaves the workspace to sign in, which detaches its terminal.
+    expect(waitingForSignIn(lostWith('sign_in_required', 0))).toBe(true);
     expect(waitingForSignIn(lostWith('account_changed', 1))).toBe(false);
     expect(waitingForSignIn(lostWith(undefined, 1))).toBe(false);
     const connected = { ...lostWith('sign_in_required', 1), phase: 'connected' } as ConnectionSnapshot;
@@ -172,8 +173,27 @@ describe('Android reconnect ladder and sign-in revival (#3160, #3199)', () => {
     expect(hub.waitingForSignIn()).toEqual([]);
   });
 
-  it('a sign-in reconnects every stranded connection, and only after the sign-in succeeded', async () => {
+  it('a stranded connection the user left behind, its terminal detached, still waits for the sign-in', async () => {
+    let signedOut = false;
+    const native = nativeWithDials(() => (signedOut
+      ? { code: 'NOT_SIGNED_IN', message: "You're signed out. Sign in to sync your servers." }
+      : null), { gateway: true });
+    const connectionId = await connectedId(native.capability, true, gatewayTarget);
+    const hub = open.at(-1)!.hub;
+    const { shellId } = await hub.attachSession({ connectionId: connectionId!, sessionName: 'main', aplexerId: 'main-id' });
+
+    signedOut = true;
+    native.native.dropTransport();
+    await settle(() => hub.controllerOf(connectionId!)!.getSnapshot().phase === 'lost');
+    // On a phone the only way to sign in leaves the workspace: the pane lets go of its shell.
+    expect(await hub.closeShell(shellId)).toBe(true);
+    expect(hub.controllerOf(connectionId!)!.getSnapshot().terminals).toHaveLength(0);
+    expect(hub.waitingForSignIn(), 'still the connection a sign-in must bring back').toEqual([connectionId]);
+  });
+
+  it('a sign-in hands every stranded connection to the platform, once the sign-in succeeded', async () => {
     const calls: string[] = [];
+    const handed: string[][] = [];
     const login = withSignInRecovery({
       login: async () => {
         calls.push('login');
@@ -183,14 +203,18 @@ describe('Android reconnect ladder and sign-in revival (#3160, #3199)', () => {
         calls.push('stranded');
         return ['a', 'b'];
       },
-      reconnect: async (id) => {
-        calls.push(`reconnect ${id}`);
-        return true;
+      reviveWhenReady: (connectionIds) => {
+        calls.push('revive when the account is ready');
+        handed.push(connectionIds);
       },
     });
     expect(await login()).toBe('me@example.com');
-    await Promise.resolve();
-    expect(calls).toEqual(['login', 'stranded', 'reconnect a', 'reconnect b']);
+    expect(calls, 'nothing is dialled by the sign-in itself: the account entry prepares the vault first')
+      .toEqual(['login', 'stranded', 'revive when the account is ready']);
+    expect(handed).toEqual([['a', 'b']]);
+    expect(await withSignInRecovery({ login: async () => 'me@example.com', stranded: () => [], reviveWhenReady: (ids) => { handed.push(ids); } })())
+      .toBe('me@example.com');
+    expect(handed, 'nothing stranded, nothing to hand over').toEqual([['a', 'b']]);
   });
 
   it('a cancelled or failed sign-in revives nothing', async () => {
@@ -201,9 +225,8 @@ describe('Android reconnect ladder and sign-in revival (#3160, #3199)', () => {
         calls.push('stranded');
         return ['a'];
       },
-      reconnect: async (id) => {
-        calls.push(`reconnect ${id}`);
-        return true;
+      reviveWhenReady: (ids) => {
+        calls.push(`revive when the account is ready ${ids}`);
       },
     });
     expect(await cancelled()).toBeNull();
@@ -215,26 +238,12 @@ describe('Android reconnect ladder and sign-in revival (#3160, #3199)', () => {
         calls.push('stranded');
         return ['a'];
       },
-      reconnect: async () => true,
-    });
-    await expect(failed()).rejects.toThrow('Google sign-in is not available');
-    await Promise.resolve();
-    expect(calls).toEqual([]);
-  });
-
-  it('a revival that fails leaves the connection on its banner', async () => {
-    const reconnected: string[] = [];
-    const login = withSignInRecovery({
-      login: async () => 'me@example.com',
-      stranded: () => ['a'],
-      reconnect: async (id) => {
-        reconnected.push(id);
-        throw new Error('Unlock your key vault to connect');
+      reviveWhenReady: (ids) => {
+        calls.push(`revive when the account is ready ${ids}`);
       },
     });
-    expect(await login()).toBe('me@example.com');
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(reconnected).toEqual(['a']);
+    await expect(failed()).rejects.toThrow('Google sign-in is not available');
+    expect(calls).toEqual([]);
   });
 });
 

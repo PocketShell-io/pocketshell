@@ -80,7 +80,7 @@ import javax.crypto.spec.SecretKeySpec;
  *
  * <p>#3199 adds the sign-in's third edge: the backend's app session. Its
  * journey installs a fixture that issues sessions, an ID token whose hour is
- * thirty seconds, and asks the same question the phone did: is the user still
+ * ninety seconds, and asks the same question the phone did: is the user still
  * signed in once that hour has passed?
  */
 @RunWith(AndroidJUnit4.class)
@@ -318,17 +318,23 @@ public final class AccountSyncJourneyTest {
      * backend refused every sync and the phone signed the user out. The backend
      * now issues an app session right after that sign-in, and the phone pays
      * with it from then on, renewing its access token silently. Here the ID
-     * token's hour is thirty seconds long, an access token may be spent for
+     * token's hour is ninety seconds long, an access token may be spent for
      * fifteen, and the user opens the app again once the hour has passed. What
      * ends the sign-in is the user's own sign-out, or a session the owner
      * revoked on the server.
+     *
+     * <p>The hour is not shorter: the app spends an ID token only until a
+     * minute before it expires, so a thirty-second one is refused from the
+     * first sync. With ninety, a phone without a session still syncs inside
+     * the hour and is signed out only after it — the reported defect, at the
+     * reported moment, and where this journey goes red without the session.
      */
     @Test
     public void theSignInOutlivesTheIdTokenHourAndSignOutEndsTheSession() throws Exception {
         assertTrue("packaged account journey runs on API 35+", Build.VERSION.SDK_INT >= 35);
         FakeSessionBackend sessions = new FakeSessionBackend();
         sessions.seed(DESKTOP_ENVELOPE, 3);
-        google = new FakeGoogle(30);
+        google = new FakeGoogle(90);
         GoogleSyncEnvironment.installForTesting(activity -> google, sessions);
         launchWithLocalHosts(new JSONArray().put(savedHost("phone-box", "192.168.1.9", 2200, "me")));
 
@@ -362,7 +368,7 @@ public final class AccountSyncJourneyTest {
         int accountHosts = decrypt(sessions.account()).getJSONArray("hosts").length();
         sessions.writeElsewhere(encrypt(new JSONObject().put("hosts", new JSONArray(decrypt(sessions.account()).getJSONArray("hosts").toString())
                 .put(new JSONObject().put("name", "web-box").put("hostname", "web.example.org").put("port", 22).put("user", "w"))).toString()));
-        long expiryDeadline = SystemClock.uptimeMillis() + 90_000;
+        long expiryDeadline = SystemClock.uptimeMillis() + 180_000;
         while (!google.idTokenExpired()) {
             assertTrue("the ID token never expired", SystemClock.uptimeMillis() < expiryDeadline);
             Thread.sleep(250);

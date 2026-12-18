@@ -130,9 +130,11 @@ conflict, picks a synced host on the home screen and signs out. Its
 app-session journey (#3199) runs against a fixture that issues app sessions
 (it implements `GoogleSyncEnvironment.AppSessionFixture`; the others stand for
 a backend without sessions and never see the negotiation), with an ID token
-whose hour is thirty seconds and an access token good for fifteen: after the
+whose hour is ninety seconds and an access token good for fifteen: after the
 hour the app is opened again and is still signed in, and a session revoked on
-the server signs it out while keeping the phone's hosts. Its checker requires
+the server signs it out while keeping the phone's hosts. (Ninety, not less:
+the app spends an ID token only until a minute before it expires, so a phone
+without a session must still sync inside the hour and fail only after it.) Its checker requires
 all three methods, ten distinct screenshots and a same-run logcat with the
 sync journey's EVIDENCE line and no ID token. Run it with
 `scripts/connected-js-account-sync.sh --suffix i3020 --run-id js3020-local`.
@@ -145,6 +147,16 @@ It needs the private gateway checkout at the pinned commit:
 `scripts/connected-test.sh gateway-docker --suffix i3086gwlane --gateway-src ~/git/pocketshell-gateway`
 (CI checks it out with a fine-grained read-only Contents token for that one repository, secret `POCKETSHELL_GATEWAY_READ_TOKEN`). Details and the TLS
 design: [gateway-android-transport.md](gateway-android-transport.md#emulator-lane-gateway-docker).
+Its sign-in revival journey (#3199,
+`GatewayDockerJourneyTest#revivesTheGatewayConnectionASignInLossStranded`) makes
+the real gateway refuse the broker exchange, shows the banner from the maintainer's
+phone, signs in from the picker, and checks that the sign-in alone dialled the
+stranded connection again (the receipt's `dialsByTheSignIn` is 1, the controller
+saw the vault key log in, and the host tap that follows dials nothing). The
+class is name-ordered: a new journey must sort after `connectsTrusted…`, its
+fresh-HOME case. To iterate on one journey,
+`scripts/connected-js-gateway-docker.sh … --only <methodName>` runs just that
+method and skips the result checkers; such a run is never evidence.
 The signed-upgrade lane runs `InstalledDataMigrationJourneyTest` last in the
 blocking packaged CI run (`scripts/ci-js-first-packaged-lanes.sh`), after the
 suffixed lanes, because it owns the unsuffixed `com.pocketshell.app` install.

@@ -32,8 +32,12 @@ final class AppSession {
      * request never leaves with a token that dies on the way.
      */
     static final long ACCESS_REFRESH_MARGIN_SECONDS = 60L;
-    /** The backend caps an access token at 15 minutes; anything longer is not its answer. */
-    static final long MAX_ACCESS_LIFETIME_SECONDS = 15 * 60L;
+    /**
+     * A sanity bound on the backend's answer, far above its 15 minutes — not
+     * the backend's policy: a client that refused a longer lifetime the backend
+     * later chose would fail every renewal, and with it the sign-in.
+     */
+    static final long MAX_ACCESS_LIFETIME_SECONDS = 24 * 60 * 60L;
 
     final String refreshToken;
     final String accessToken;

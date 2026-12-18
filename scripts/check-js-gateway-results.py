@@ -44,6 +44,7 @@ REQUIRED_METHODS = frozenset(
         "onboardingExistingVaultRequiresGoogleThenRejectsWrongPhraseBeforeOneUnlockAndRealTerminal",
         "onboardingCreatesMissingVaultAtomicallyInAppAndReopensItWithoutWeb",
                 "usesAccountOnlyDirectSshAlongsideTrustedGatewayForRealTerminals",
+        "revivesTheGatewayConnectionASignInLossStranded",
     }
 )
 # Hub intake f93181cd: the runner keeps the phone's clock at least this far
@@ -51,7 +52,7 @@ REQUIRED_METHODS = frozenset(
 PHONE_CLOCK_MIN_LEAD_MS = 2_000
 # The gateway's broker bound on a routing token's lifetime.
 MAX_TOKEN_LIFETIME_SECONDS = 300
-SELF_TEST_CASES = 49
+SELF_TEST_CASES = 55
 
 
 class GateFailure(ValueError):
@@ -200,6 +201,26 @@ def validate_host(host_dir: Path) -> dict:
     if not any(matching_auth_file(reply) for reply in auth_files):
         raise GateFailure("no independent run-bound computed terminal result after auth-loss recovery")
     validate_authloss_runtime(host_dir.parent)
+    revive_keys = {r["fingerprint"] for r in _phase(entries, "authorize", "revive-authorize")}
+    if revive_keys != vault_keys:
+        raise GateFailure("sign-in revival did not retain the authenticated vault credential")
+    if not any(accepted(reply) == revive_keys for reply in _phase(entries, "sshd-since", "revive-connect")):
+        raise GateFailure("no real vault-key SSH login before the sign-in loss (revive-connect)")
+    _phase(entries, "drop", "revive-strand")
+    revive_logins = _phase(entries, "sshd-since", "revive-recovered-connect")
+    if not any(reply.get("connections", 0) >= 1 and accepted(reply) == revive_keys for reply in revive_logins):
+        raise GateFailure("the sign-in alone never logged the stranded connection in again (revive-recovered-connect)")
+    revive_files = _phase(entries, "host-file", "revive-io")
+    def revive_stage(reply):
+        # pocketshell#3199: the stranded terminal's own result before the loss and after the revival.
+        name = re.fullmatch(r"gwlane-revive-(before|after)-([A-Za-z0-9_-]+)\.txt", str(reply.get("name", "")))
+        if not (name and reply.get("exists") is True and reply.get("type") == "regular" and reply.get("readExitCode") == 0):
+            return None
+        return name.group(1) if str(reply.get("content", "")).strip() == f"GWREVIVE_{name.group(1).upper()}_42_{name.group(2)}" else None
+    stages = {stage for stage in (revive_stage(reply) for reply in revive_files) if stage}
+    if stages != {"before", "after"}:
+        raise GateFailure(f"the stranded terminal's before/after results are missing on the host: {sorted(stages)}")
+    validate_revival_runtime(host_dir.parent)
     onboarding_keys={r["fingerprint"] for r in _phase(entries,"authorize","onboarding-authorize")}
     if onboarding_keys!=vault_keys or not any(accepted(reply)==onboarding_keys for reply in _phase(entries,"sshd-since","onboarding-connect")):
         raise GateFailure("onboarding never authenticated at the real SSH host with the vault key")
@@ -378,6 +399,28 @@ def validate_authloss_runtime(artifacts: Path) -> None:
             raise GateFailure(f"native auth-loss screenshot is missing or invalid: {name}")
 
 
+def validate_revival_runtime(artifacts: Path) -> None:
+    """pocketshell#3199: one sign-in revived the stranded connection, with no other Google UI."""
+    path = artifacts / "logcat.txt"
+    text = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+    receipts = [json.loads(line.split("SIGN_IN_REVIVAL ", 1)[1])
+                for line in text.splitlines() if "SIGN_IN_REVIVAL " in line]
+    if len(receipts) != 1:
+        raise GateFailure("exactly one sign-in revival receipt is required")
+    row = receipts[0]
+    if row.get("gatewayChallenges") != 1 or row.get("backgroundSignIns") != 0:
+        raise GateFailure("the revival was not one refused broker exchange cured by one deliberate sign-in")
+    for key in ("interactive", "dials", "recoveredLogins"):
+        if type(row.get(key)) is not int or row[key] < 1:
+            raise GateFailure(f"sign-in revival receipt field {key} is missing or not positive")
+    if row.get("dialsByTheSignIn") != 1:
+        raise GateFailure("the sign-in did not dial the stranded connection exactly once by itself")
+    for name in ("revive-stranded", "revive-sign-in-offered", "revive-revived", "revive-recovered-terminal"):
+        frame = artifacts / "screenshots" / f"{name}.png"
+        if not frame.is_file() or frame.stat().st_size < 1024 or not frame.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"):
+            raise GateFailure(f"sign-in revival screenshot is missing or invalid: {name}")
+
+
 # #3189: a tap reaches the native gateway dial without GET /me, well inside this bound.
 ME_STALLED_TAP_TO_DIAL_MAX_MS = 5_000
 
@@ -505,6 +548,19 @@ def _write_host(directory: Path, **overrides) -> None:
     ])
     if overrides.get("direct_file_missing"):
         entries = [e for e in entries if e["request"].get("op") != "direct-host-file"]
+    entries.extend([
+        entry("authorize", "revive-authorize", fingerprint=fpv),
+        entry("sshd-since", "revive-connect", connections=1, userauth=["Accepted"], accepted=[{"fingerprint": fpv}]),
+        entry("drop", "revive-strand", dropped=True),
+        entry("sshd-since", "revive-recovered-connect", connections=overrides.get("revive_recovered_connections", 1),
+              userauth=["Accepted"], accepted=[{"fingerprint": fpv}]),
+        {"request": {"op": "host-file", "name": "gwlane-revive-before-r.txt", "phase": "revive-io"},
+         "reply": {"ok": True, "name": "gwlane-revive-before-r.txt", "content": "GWREVIVE_BEFORE_42_r\n",
+                   "exists": True, "type": "regular", "readExitCode": 0}},
+        {"request": {"op": "host-file", "name": "gwlane-revive-after-r.txt", "phase": "revive-io"},
+         "reply": {"ok": True, "name": "gwlane-revive-after-r.txt", "content": overrides.get("revive_after_content", "GWREVIVE_AFTER_42_r\n"),
+                   "exists": True, "type": "regular", "readExitCode": 0}},
+    ])
     receipt = {"losses":3,"backgroundSignIns":0,"interactive":4,"gatewayChallenges":1,"signOuts":0,"cloudWrites":0,"floor":1,
                "encryptedSlotsUnchanged":True,"protectedBytesSurviveLoss":not overrides.get("authloss_custody_bad",False),
                "rememberBytesUnchanged":True,"scopeStable":True,"beforeDropDials":1,"preTapDials":overrides.get("authloss_pre_tap_dials",2),"finalDials":3,
@@ -527,6 +583,9 @@ def _write_host(directory: Path, **overrides) -> None:
         log.write("ONBOARDING_CREATED "+json.dumps({"epoch":3,"initializations":overrides.get("onboarding_initializations",1),"initializeAttempts":2,
                   "createGates":2,"unlockGates":1,"interactive":2,"ciphertextPreserved":True,"plaintextUploaded":False,"emptyServers":True})+"\n")
         log.write("ONBOARDING_VISIBLE_TERMINAL GWONBOARD42_r\n")
+        log.write("SIGN_IN_REVIVAL " + json.dumps({"journalAtLoss": 12, "dials": 3, "gatewayChallenges": 1, "interactive": 2,
+                  "backgroundSignIns": overrides.get("revive_background", 0), "recoveredLogins": 1,
+                  "dialsByTheSignIn": overrides.get("revive_dials_by_sign_in", 1)}) + "\n")
         log.write("ME_STALLED_OPEN " + json.dumps({"tapToDialMs": overrides.get("me_tap_to_dial", 900), "meHeldAtDial": True,
                   "terminalWhileMeHeld": overrides.get("me_terminal_while_held", True), "meAnswers": 0}) + "\n")
     if not overrides.get("direct_receipt_missing"):
@@ -557,6 +616,10 @@ def _write_host(directory: Path, **overrides) -> None:
         (shots/f"{name}.png").write_bytes(b"\x89PNG\r\n\x1a\n"+b"x"*1024)
     for name in ("account-direct-picker", "account-direct-trust", "account-direct-terminal", "account-direct-gateway-terminal", "account-direct-terminal-viewport"):
         (shots / f"{name}.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"x" * 1024)
+    for name in ("revive-stranded", "revive-sign-in-offered", "revive-revived", "revive-recovered-terminal"):
+        (shots / f"{name}.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"x" * 1024)
+    if overrides.get("revive_shot_missing"):
+        (shots / "revive-revived.png").unlink()
     if overrides.get("direct_shot_missing"):
         (shots / "account-direct-terminal.png").unlink()
     if overrides.get("onboarding_viewport_missing"):
@@ -595,7 +658,7 @@ def self_test() -> int:
         h.mkdir()
         _write_xml(r, sorted(REQUIRED_METHODS))
         _write_host(h)
-        assert validate_results(r) == 9
+        assert validate_results(r) == 10
         validate_host(h)
         cases += 1
     expect_fail("missing method", results={"methods": sorted(REQUIRED_METHODS)[:1]})
@@ -638,6 +701,12 @@ def self_test() -> int:
     expect_fail("direct SSH runtime receipt absent", host={"direct_receipt_missing": True})
     expect_fail("direct SSH terminal screenshot absent", host={"direct_shot_missing": True})
     expect_fail("an open that waited on /me is refused", host={"me_tap_to_dial": 15_400})
+    expect_fail("sign-in revival journey omitted", results={"methods": [m for m in sorted(REQUIRED_METHODS) if m != "revivesTheGatewayConnectionASignInLossStranded"]})
+    expect_fail("the sign-in alone never logged the stranded connection in", host={"revive_recovered_connections": 0})
+    expect_fail("the revival opened Google UI by itself", host={"revive_background": 1})
+    expect_fail("revival screenshot missing", host={"revive_shot_missing": True})
+    expect_fail("the host tap, not the sign-in, dialled the stranded connection", host={"revive_dials_by_sign_in": 0})
+    expect_fail("the revived terminal's result belongs to another run", host={"revive_after_content": "GWREVIVE_AFTER_42_other\n"})
     expect_fail("a terminal only after /me answered is refused", host={"me_terminal_while_held": False})
     expect_fail("the identity-stalled method omitted", results={"methods": [m for m in sorted(REQUIRED_METHODS) if m != "opensATrustedServerToARealTerminalWhileTheIdentityCheckIsStalled"]})
     expect_fail("phone clock evidence missing", host={"phone_clock_missing": True})

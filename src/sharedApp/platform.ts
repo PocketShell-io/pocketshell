@@ -91,6 +91,26 @@ let vaultPreparation = 0;
 const vaultStore = createAndroidVaultStore(googleSync, () => vaultAccount);
 
 /**
+ * The connections a sign-in found stranded (pocketshell #3199), waiting for
+ * the account to be ready for their dial. A sign-in's own account entry locks
+ * and re-prepares the key vault first — re-minting the handles a dial uses —
+ * and only then unlocks it, so the sign-in itself must not dial: they are
+ * dialled when the vault is unlocked, or when the entry finds no vault.
+ */
+let reviveWhenReady: string[] = [];
+
+/** The dial the banner's Reconnect button makes, for every waiting connection that is still lost. */
+function reviveStranded(): void {
+  const waiting = reviveWhenReady;
+  reviveWhenReady = [];
+  for (const connectionId of waiting) {
+    // Already back, recovering on its own, or closed: leave it to its owner.
+    if (androidPlatform.hub.controllerOf(connectionId)?.getSnapshot().phase !== 'lost') continue;
+    void androidPlatform.api.ssh.reconnect?.(connectionId).catch(() => undefined);
+  }
+}
+
+/**
  * Core's shared vault UI (packages/ui): the unlock sheet AppRoot mounts,
  * remember on this device (sealed by the Android Keystore key), and "Forgot
  * it?" sending the user to the web's reset. Installed by main.ts next to
@@ -117,6 +137,9 @@ export const keyVaultPlatform: KeyVaultPlatform = {
     if (await googleAccountId() !== accountId) throw new Error('Your account changed. Sign in again.');
     current();
     if (state !== 'locked' && state !== 'unlocked' && state !== 'absent') throw new Error('Sign in with Google first.');
+    // An unlocked vault revived them as it unlocked (onUnlocked); an account
+    // without a vault has nothing to wait for.
+    if (state !== 'locked') reviveStranded();
     return {accountId,state};
   },
   installTrustedHost: trustedHosts.install,
@@ -134,6 +157,9 @@ export const androidVault = createAndroidVault({
   accountId: googleAccountId,
   askUnlock: (hostLabel) => requestVaultUnlock('connect', hostLabel),
   onUnlocked: async (syncPassphrase) => {
+    // After the re-preparation of a sign-in's account entry, or the user's
+    // own unlock: what that sign-in found stranded gets its dial now (#3199).
+    reviveStranded();
     if (!syncPassphrase) return;
     vaultSync.passphrase = syncPassphrase;
     await androidSync().unlock(syncPassphrase).catch(() => undefined);
@@ -153,11 +179,12 @@ const syncApi: typeof baseSyncApi = {
   ...baseSyncApi,
   // Signing in again (#3199) also revives what a lost sign-in stranded: every
   // gateway connection whose reconnect stopped for want of a sign-in gets the
-  // dial the banner's Reconnect button makes.
+  // dial the banner's Reconnect button makes — once the sign-in's own account
+  // entry has the key vault ready for it (reviveStranded).
   login: withSignInRecovery({
     login: () => baseSyncApi.login(),
     stranded: () => androidPlatform.hub.waitingForSignIn(),
-    reconnect: (connectionId) => androidPlatform.api.ssh.reconnect?.(connectionId) ?? Promise.resolve(false),
+    reviveWhenReady: (connectionIds) => { reviveWhenReady = [...new Set([...reviveWhenReady, ...connectionIds])]; },
   }),
   // Signing out locks the vault, wipes the held keys and forgets this
   // device's remembered vault key for every account.
@@ -165,6 +192,7 @@ const syncApi: typeof baseSyncApi = {
     vaultPreparation++;
     vaultAccount = null;
     vaultSync.passphrase = '';
+    reviveWhenReady = [];
     await androidVault.signedOut();
     await baseSyncApi.logout();
   },

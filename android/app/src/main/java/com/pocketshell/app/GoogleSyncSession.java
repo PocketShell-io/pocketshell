@@ -76,7 +76,7 @@ public final class GoogleSyncSession {
         final Object refreshLock = new Object();
         /** Epoch seconds before which asking the backend for a session again is pointless (#3199). */
         long sessionUpgradeNotBefore;
-        /** Epoch seconds before which a refresh that failed on the network is not retried. */
+        /** Epoch seconds before which a refresh the backend did not answer is not tried again. */
         long refreshRetryAt;
         void forgetIdentity() {
             verifiedSubject = null;
@@ -408,11 +408,16 @@ public final class GoogleSyncSession {
     void signOut() throws SyncAuthException {
         AppSession session;
         long epoch;
-        synchronized (authentication) {
-            epoch = authentication.credentialEpoch;
-            session = authentication.invalidated ? null : readSessionLocked();
+        // Under the refresh lock: a rotation in flight would otherwise replace
+        // the pair between this read and the revoke, and the backend refuses a
+        // logout from the token that rotation retired — an orphan session.
+        synchronized (authentication.refreshLock) {
+            synchronized (authentication) {
+                epoch = authentication.credentialEpoch;
+                session = authentication.invalidated ? null : readSessionLocked();
+            }
+            if (session != null) revokeAppSession(session, epoch);
         }
-        if (session != null) revokeAppSession(session, epoch);
         synchronized (authentication) {
             authentication.invalidated = true;
             authentication.forgetIdentity();
@@ -445,6 +450,13 @@ public final class GoogleSyncSession {
             throws SyncAuthException {
         Bearer bearer = bearer();
         Response response = send(method, path, body, bearer);
+        if (response.status == 404 && bearer.isAppSession() && "/me".equals(path) && forgetSession(bearer.epoch)) {
+            // /me is never "not found" for a live session: this backend does not
+            // know app sessions (a deployment without them). Unusable here, not
+            // refused — ask again with what remains, as before #3199.
+            bearer = bearer();
+            response = send(method, path, body, bearer);
+        }
         if (response.status == 401 && retryAfterRenewal) {
             bearer = renewRefused(bearer);
             response = send(method, path, body, bearer);
@@ -527,25 +539,29 @@ public final class GoogleSyncSession {
         AppSession session = readSession();
         long now = nowEpochSeconds.getAsLong();
         if (session != null) {
-            if (session.accessUsable(now)) return new Bearer(session.accessToken, APP_ROUTE_PREFIX, null, 0L);
+            if (session.accessUsable(now)) return appBearer(session);
             try {
-                return new Bearer(refreshAppSession(false).accessToken, APP_ROUTE_PREFIX, null, 0L);
+                return appBearer(refreshAppSession(false));
             } catch (SyncAuthException failure) {
                 if (!SyncAuthException.NETWORK.equals(failure.code)) throw failure;
-                synchronized (authentication) {
-                    GoogleIdToken idToken = storedToken();
-                    long epoch = authentication.credentialEpoch;
-                    if (idToken != null && !idToken.isExpired(nowEpochSeconds.getAsLong())) {
-                        return new Bearer(idToken.token, "", idToken, epoch);
+                if (readSession() != null) {
+                    synchronized (authentication) {
+                        GoogleIdToken idToken = storedToken();
+                        long epoch = authentication.credentialEpoch;
+                        if (idToken != null && !idToken.isExpired(nowEpochSeconds.getAsLong())) {
+                            return new Bearer(idToken.token, "", idToken, epoch);
+                        }
                     }
+                    throw failure; // offline, and nothing else to send: the session is kept for the retry
                 }
-                throw failure; // offline, and nothing else to send: the session is kept for the retry
+                // Else the backend has no session routes and the session was
+                // forgotten: the ID token's own path decides, below.
             }
         }
         ensureAppSession();
         session = readSession();
         if (session != null && session.accessUsable(nowEpochSeconds.getAsLong())) {
-            return new Bearer(session.accessToken, APP_ROUTE_PREFIX, null, 0L);
+            return appBearer(session);
         }
         synchronized (authentication) {
             GoogleIdToken token = usableToken();
@@ -561,11 +577,18 @@ public final class GoogleSyncSession {
      */
     private Bearer renewRefused(Bearer refused) throws SyncAuthException {
         if (refused.isAppSession()) {
-            return new Bearer(refreshAppSession(true).accessToken, APP_ROUTE_PREFIX, null, 0L);
+            return appBearer(refreshAppSession(true));
         }
         synchronized (authentication) {
             GoogleIdToken token = renewAfter401(refused.idToken, refused.epoch);
             return new Bearer(token.token, "", token, refused.epoch);
+        }
+    }
+
+    /** A session's access token on the session's routes, for the sign-in record it was read from. */
+    private Bearer appBearer(AppSession session) {
+        synchronized (authentication) {
+            return new Bearer(session.accessToken, APP_ROUTE_PREFIX, null, authentication.credentialEpoch);
         }
     }
 
@@ -610,18 +633,28 @@ public final class GoogleSyncSession {
         try {
             response = sendRefresh(session);
         } catch (IOException error) {
-            throw refreshFailed(epoch, error.getClass().getSimpleName());
+            throw refreshFailed(epoch, error.getClass().getSimpleName(), !neverReachedTheBackend(error));
         }
-        if (response.status == 401 || response.status == 403) {
-            // Revoked, replayed, expired or signed out elsewhere. The session is gone,
-            // and the ID token behind it must not resurrect it: sign out.
+        if (response.status == 401) {
+            // Revoked, replayed, expired or signed out elsewhere — the backend's
+            // one verdict on a session. The session is gone, and the ID token
+            // behind it must not resurrect it: sign out. (No other status is
+            // that verdict: a 403 or a 5xx is a proxy, a WAF or an outage.)
             synchronized (authentication) {
                 if (epoch == authentication.credentialEpoch) dropExpired();
             }
             throw new SyncAuthException(SyncAuthException.NOT_SIGNED_IN, SIGNED_OUT_MESSAGE);
         }
+        if (response.status == 404) {
+            // No such route: a backend without app sessions. Not a verdict on
+            // this one, only unusable here. It is forgotten (not revoked: this
+            // backend holds none) and the ID token carries on as before #3199.
+            forgetSession(epoch);
+            throw new SyncAuthException(SyncAuthException.NETWORK, NETWORK_MESSAGE,
+                    "404 on POST " + SESSION_REFRESH_PATH);
+        }
         AppSession rotated = parsePair(response, session);
-        if (rotated == null) throw refreshFailed(epoch, "malformed answer " + response.status);
+        if (rotated == null) throw refreshFailed(epoch, "malformed answer " + response.status, true);
         synchronized (authentication) {
             if (epoch != authentication.credentialEpoch) {
                 // Signed out or in as someone else while this ran: never resurrect the old session.
@@ -639,21 +672,29 @@ public final class GoogleSyncSession {
      * verdict. The backend honours the token an attempt retires for thirty
      * seconds: when its answer was lost, the same token must reach it again
      * inside that window, or the next attempt reads as a replay and ends the
-     * sign-in. A refusal to connect is not retried here: nothing reached the
-     * backend, so nothing was retired.
+     * sign-in. A refusal to connect retires nothing and is not sent again —
+     * unless an earlier attempt of this series may have reached the backend:
+     * then the window matters more than the saved attempt.
      */
     private Response sendRefresh(AppSession session) throws IOException, SyncAuthException {
+        boolean mayHaveRetired = false;
         for (int attempt = 1; ; attempt++) {
             try {
                 return transport.send("POST", apiBaseUrl + SESSION_REFRESH_PATH,
                         Collections.unmodifiableMap(jsonHeaders(null)), refreshBody(session.refreshToken));
             } catch (IOException error) {
-                boolean neverReachedTheBackend = error instanceof java.net.ConnectException
-                        || error instanceof java.net.UnknownHostException
-                        || error instanceof java.net.NoRouteToHostException;
-                if (attempt >= REFRESH_ATTEMPTS || neverReachedTheBackend) throw error;
+                boolean neverReached = neverReachedTheBackend(error);
+                if (attempt >= REFRESH_ATTEMPTS || (neverReached && !mayHaveRetired)) throw error;
+                mayHaveRetired |= !neverReached;
             }
         }
+    }
+
+    /** The request never left the phone: no route, no name to resolve, no connection. */
+    static boolean neverReachedTheBackend(IOException error) {
+        return error instanceof java.net.ConnectException
+                || error instanceof java.net.UnknownHostException
+                || error instanceof java.net.NoRouteToHostException;
     }
 
     /** The backend's answer to a creation or refresh: the next pair, or null when it is not one. */
@@ -668,11 +709,17 @@ public final class GoogleSyncSession {
         }
     }
 
-    /** A refresh that did not reach a verdict; the session is kept and asked again after a pause. */
-    private SyncAuthException refreshFailed(long epoch, String detail) {
+    /**
+     * A refresh that reached no verdict; the session is kept. A backend that
+     * was asked and did not answer is left alone for a minute (every try costs
+     * its full deadlines); a phone that could not connect at all is asked again
+     * with the next request: the network coming back is the common case, and it
+     * must not wait out a pause.
+     */
+    private SyncAuthException refreshFailed(long epoch, String detail, boolean pause) {
         synchronized (authentication) {
             if (epoch == authentication.credentialEpoch) {
-                authentication.refreshRetryAt = nowEpochSeconds.getAsLong() + REFRESH_RETRY_BACKOFF_SECONDS;
+                authentication.refreshRetryAt = pause ? nowEpochSeconds.getAsLong() + REFRESH_RETRY_BACKOFF_SECONDS : 0L;
             }
         }
         return new SyncAuthException(SyncAuthException.NETWORK, NETWORK_MESSAGE, detail + " on POST " + SESSION_REFRESH_PATH);
@@ -764,6 +811,23 @@ public final class GoogleSyncSession {
         } catch (IOException | RuntimeException error) {
             // Offline: the session dies locally now, and on the backend after 90 idle days or an owner revoke.
             timing("backend app session revoke failed");
+        }
+    }
+
+    /**
+     * Forget the app session of the sign-in record {@code epoch}, keeping the
+     * sign-in itself: for a backend that has no session routes. False when the
+     * record changed meanwhile — then it is someone else's to handle.
+     */
+    private boolean forgetSession(long epoch) throws SyncAuthException {
+        synchronized (authentication) {
+            if (epoch != authentication.credentialEpoch) return false;
+            try {
+                store.clearSession();
+            } catch (IOException error) {
+                throw new SyncAuthException(SyncAuthException.STORAGE, "The Google sign-in could not be removed from secure storage.");
+            }
+            return true;
         }
     }
 

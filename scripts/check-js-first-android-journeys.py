@@ -235,6 +235,7 @@ LANES = (
                 "onboardingExistingVaultRequiresGoogleThenRejectsWrongPhraseBeforeOneUnlockAndRealTerminal",
                 "onboardingCreatesMissingVaultAtomicallyInAppAndReopensItWithoutWeb",
                 "usesAccountOnlyDirectSshAlongsideTrustedGatewayForRealTerminals",
+                "revivesTheGatewayConnectionASignInLossStranded",
             }
         ),
     ),

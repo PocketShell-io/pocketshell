@@ -594,9 +594,9 @@ export class AndroidConnectionHub {
 
   /**
    * The logical connections whose ladder stopped because the gateway would
-   * not take the sign-in, terminals still open (#3199). They are what a
-   * sign-in revives: each one's `api.ssh.reconnect` is the same dial the
-   * banner's Reconnect button makes.
+   * not take the sign-in (#3199), terminals or not. They are what a sign-in
+   * revives: each one's `api.ssh.reconnect` is the same dial the banner's
+   * Reconnect button makes.
    */
   waitingForSignIn(): string[] {
     return [...this.records.values()]
@@ -781,11 +781,12 @@ export function gaveUp(snapshot: ConnectionSnapshot): boolean {
 
 /**
  * A connection the ladder gave up on because the gateway would not take the
- * sign-in (`sign_in_required`), with its terminals still open. Redialling
- * cannot heal it; a sign-in does (#3199).
+ * sign-in (`sign_in_required`). Redialling cannot heal it; a sign-in does
+ * (#3199). Its terminals do not matter: the user leaves the workspace to sign
+ * in, which detaches them, and the connection is still the one to bring back.
  */
 export function waitingForSignIn(snapshot: ConnectionSnapshot): boolean {
-  return snapshot.phase === 'lost' && snapshot.gatewayFailure?.kind === 'sign_in_required' && snapshot.terminals.length > 0;
+  return snapshot.phase === 'lost' && snapshot.gatewayFailure?.kind === 'sign_in_required';
 }
 
 /** No usable transport under this logical connection right now. */

@@ -963,6 +963,118 @@ public final class GatewayDockerJourneyTest {
                 .put("finalDials", nativeDials().length()).put("recoveryPhaseBeforeTap", recoveryPhase));
     }
 
+    /**
+     * pocketshell#3199, the maintainer's stranded terminal (2026-12-18). A
+     * gateway connection whose reconnect the broker refused for want of a
+     * sign-in gives up after one dial: "Could not reconnect … Sign in to your
+     * PocketShell account", its terminal frozen behind a Reconnect button.
+     * Signing in again is the whole cure. On a phone the only way to sign in
+     * leaves the workspace (the pane lets go of its terminal), so the sign-in
+     * hands the stranded connection to the platform (src/session/signInRecovery.ts),
+     * which dials it — the dial that button makes — once the sign-in's account
+     * entry has the key vault ready. The connection is back up behind the
+     * picker before anything is tapped, and the user's return to the host
+     * attaches a terminal to it: no dial, no Reconnect.
+     *
+     * <p>Named to run after {@link #connectsTrustedVaultServerWithoutManualPairingAndCreatesHomeTerminal},
+     * which must stay the class's first method (its fresh-HOME case).
+     */
+    @Test
+    public void revivesTheGatewayConnectionASignInLossStranded() throws Exception {
+        selectVariant("active");
+        String fingerprint = authorizeVault("revive-authorize");
+        // Fresh broker tokens are valid, but cannot cover another dial's full 20s+5s reuse budget.
+        backend.routingLifetimeSeconds = 20;
+        launchSignedInLocked();
+        // Remembered, so the sign-in below unlocks the vault silently again.
+        click("[data-testid=vault-unlock-remember]");
+        awaitJsTrue("document.querySelector('[data-testid=vault-unlock-remember]')?.checked === true");
+        submitAuthLossVaultPhrase();
+        awaitJsTrue("!!document.querySelector('[data-testid=trusted-server-connect]:not([disabled])')", 120_000);
+        installDialRecorder();
+        int mark = controller(new JSONObject().put("op", "mark")).getInt("mark");
+        tapHost(DEVICE_HOST);
+        awaitJsTrue(VISIBLE_TERMINAL + ".includes('$')", 120_000);
+        assertTrue("the real SSH server accepted the authenticated vault key",
+                acceptedFingerprints(sshdSince(mark, "revive-connect")).contains(fingerprint));
+        String before = "gwlane-revive-before-" + run + ".txt";
+        typeCommand("echo GWREVIVE_BEFORE_$((6*7))_" + run + " | tee ./" + before);
+        awaitJsTrue(VISIBLE_TERMINAL + ".includes('GWREVIVE_BEFORE_42')");
+        assertEquals("GWREVIVE_BEFORE_42_" + run, awaitRevivalHostFile(before, "GWREVIVE_BEFORE_42_" + run).getString("content").trim());
+        screenshot("revive-initial-terminal");
+
+        // The sign-in is lost while the terminal is open. The cached token
+        // has spent its budget, so the reconnect that follows the dropped
+        // tunnel needs the broker, which refuses.
+        Thread.sleep(26_000L);
+        int dialsBefore = nativeDials().length();
+        int signInsBeforeLoss = google.interactiveCalls;
+        backend.rejectNext("/gateway/token");
+        assertTrue("the fixture dropped the open tunnel",
+                controller(new JSONObject().put("op", "drop").put("phase", "revive-strand")).getBoolean("dropped"));
+        awaitJsTrue("(window.__gwDials?.length ?? 0) > " + dialsBefore
+                + " && window.__gwDialResults?.length === window.__gwDials.length"
+                + " && window.__pocketshellConnectionJournal?.at(-1)?.phase === 'lost'", 120_000);
+        assertEquals("the real broker exchange was refused exactly once", 1, backend.gatewayAuthChallenges);
+        assertEquals("a refused sign-in opens no Google UI by itself (#3189)", signInsBeforeLoss, google.interactiveCalls);
+        String banner = evalString("(document.querySelector('.link-lost-text')?.textContent ?? '').trim()");
+        assertTrue("the banner from the phone names the cure: " + banner, banner.contains("Sign in to your PocketShell account"));
+        assertTrue("the terminal stays on screen, frozen, behind the banner", exists(VISIBLE_TEXTAREA_SELECTOR));
+        int journalAtLoss = Integer.parseInt(evalString("String((window.__pocketshellConnectionJournal ?? []).length)"));
+        int beforeRevival = controller(new JSONObject().put("op", "mark")).getInt("mark");
+        screenshot("revive-stranded");
+
+        // The user goes to sign in: the picker's banner and its Sign in.
+        // That tap is the last thing they do.
+        backToHosts();
+        awaitJsTrue("!!document.querySelector('[data-testid=trusted-server-connect]:not([disabled])')");
+        refreshServers();
+        awaitAuthLossGoogleAction();
+        screenshot("revive-sign-in-offered");
+        int dialsBeforeRevival = nativeDials().length();
+        click("[data-testid=server-reauth-sign-in]");
+        // The sign-in revives the stranded connection by itself: no Reconnect
+        // tap, no host tap. Its terminal went with the workspace, so what comes
+        // back is the same connection with its transport up.
+        String backOnItsFeet = "(window.__pocketshellConnectionJournal ?? []).slice(" + journalAtLoss
+                + ").some((e) => e.phase === 'connected' || e.phase === 'live')";
+        long reviveDeadline = SystemClock.uptimeMillis() + 120_000;
+        while (!"true".equals(evalRaw(backOnItsFeet)) && SystemClock.uptimeMillis() < reviveDeadline) Thread.sleep(300);
+        Log.i(TAG, "SIGN_IN_REVIVAL_JOURNAL " + evalString("JSON.stringify({since: (window.__pocketshellConnectionJournal ?? []).slice("
+                + journalAtLoss + ").map((e) => [e.phase, e.error ?? null]),"
+                + " lastDials: (window.__gwDialResults ?? []).slice(-3).map((d) => d.code ?? d.error ?? null)})"));
+        awaitJsTrue(backOnItsFeet, 15_000);
+        assertEquals("one sign-in is the whole cure", signInsBeforeLoss + 1, google.interactiveCalls);
+        assertEquals("the sign-in alone dialled the stranded connection, exactly once", dialsBeforeRevival + 1, nativeDials().length());
+        screenshot("revive-revived");
+
+        // Back on the host: the connection is already up, so the tap attaches a
+        // terminal to it — nothing is dialled, nothing asks for a Reconnect —
+        // and the terminal works.
+        awaitJsTrue("!!document.querySelector('[data-testid=trusted-server-connect]:not([disabled])')", 120_000);
+        tapHost(DEVICE_HOST);
+        awaitJsTrue(VISIBLE_TERMINAL + ".includes('$')", 120_000);
+        awaitJsTrue("!document.querySelector('.link-lost-text')", 10_000);
+        assertEquals("the host was not dialled again on the tap: the sign-in had it up", dialsBeforeRevival + 1, nativeDials().length());
+        String after = "gwlane-revive-after-" + run + ".txt";
+        typeCommand("echo GWREVIVE_AFTER_$((6*7))_" + run + " | tee ./" + after);
+        awaitJsTrue(VISIBLE_TERMINAL + ".includes('GWREVIVE_AFTER_42')");
+        assertEquals("GWREVIVE_AFTER_42_" + run, awaitRevivalHostFile(after, "GWREVIVE_AFTER_42_" + run).getString("content").trim());
+        screenshot("revive-recovered-terminal");
+        JSONObject revived = sshdSince(beforeRevival, "revive-recovered-connect");
+        assertTrue("the revival logged in to the host again, through the gateway, with the same vault key: " + revived,
+                revived.getInt("connections") >= 1 && acceptedFingerprints(revived).contains(fingerprint));
+        JSONArray dials = nativeDials();
+        assertEveryDialWentThroughTheGateway(dials);
+        assertEquals("no signOut/provider-clear call", 0, google.clearCalls);
+        assertNoRoutingTokenEscaped();
+        Log.i(TAG,"SIGN_IN_REVIVAL "+new JSONObject().put("journalAtLoss",journalAtLoss)
+                .put("dials",dials.length()).put("gatewayChallenges",backend.gatewayAuthChallenges)
+                .put("interactive",google.interactiveCalls).put("backgroundSignIns",google.interactiveCalls-signInsBeforeLoss-1)
+                .put("beforeFile",before).put("afterFile",after).put("recoveredLogins",revived.getInt("connections"))
+                .put("dialsByTheSignIn",dials.length()-dialsBeforeRevival));
+    }
+
     private void submitAuthLossVaultPhrase() throws Exception {
         setValue("[data-testid=vault-unlock-passphrase]", "pocketshell-vault-test-passphrase gateway");
         click("[data-testid=vault-unlock-submit]");
@@ -1052,10 +1164,19 @@ public final class GatewayDockerJourneyTest {
     }
 
     private JSONObject awaitAuthLossHostFile(String name, String content) throws Exception {
+        return awaitHostFile(name, content, "authloss-io");
+    }
+
+    /** The revival journey's host files, under their own phase for the result checker (#3199). */
+    private JSONObject awaitRevivalHostFile(String name, String content) throws Exception {
+        return awaitHostFile(name, content, "revive-io");
+    }
+
+    private JSONObject awaitHostFile(String name, String content, String phase) throws Exception {
         long deadline = SystemClock.uptimeMillis() + WAIT_TIMEOUT_MILLIS;
         JSONObject reply;
         do {
-            reply = controller(new JSONObject().put("op", "host-file").put("name", name).put("phase", "authloss-io"));
+            reply = controller(new JSONObject().put("op", "host-file").put("name", name).put("phase", phase));
             if (reply.optBoolean("exists") && "regular".equals(reply.optString("type")) && reply.optInt("readExitCode", -1) == 0
                     && content.equals(reply.optString("content").trim())) return reply;
             Thread.sleep(100);

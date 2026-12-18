@@ -56,16 +56,28 @@ backend issues an app session: a refresh token in the Keystore-encrypted
 sign-in record and a 15-minute access token renewed over HTTP. Every sync,
 vault and gateway-broker request is then spent with the access token on the
 backend's `/app/*` routes (`GoogleSyncSession`). Only a refresh the backend
-refuses signs out — a revoked or replayed session, an owner revoke, or the
-user's own sign-out, which also ends the session on the backend. A refresh
-that fails on the network keeps the session and falls back to the ID token
-while that is still valid; one that ends without an answer is asked for again
-at once, inside the backend's 30-second window for a lost answer (a later
-retry would read as a replay). The backend contract is pocketshell-sync
-`docs/APP-SESSIONS.md`. A sign-in also revives what a lost one stranded:
+refuses with a 401 signs out — a revoked or replayed session, an owner revoke,
+or the user's own sign-out, which also ends the session on the backend. No
+other answer is that verdict: a 403 or a 5xx is a proxy, a WAF or an outage,
+and a 404 is a backend without the session routes (the session is forgotten
+and the ID token carries on as before #3199). A refresh that fails on the
+network keeps the session and falls back to the ID token while that is still
+valid; one that ended without an answer is asked for again at once, inside
+the backend's 30-second window for a lost answer (a later retry would read as
+a replay). A backend that did not answer is then left alone for a minute; a
+phone that could not connect at all is simply asked again with the next
+request. The backend contract is pocketshell-sync `docs/APP-SESSIONS.md`.
+
+A sign-in also revives what a lost one stranded.
 `AndroidConnectionHub.waitingForSignIn()` lists the gateway connections whose
-reconnect stopped for want of a sign-in, and the platform's `sync.login`
-reconnects each one (`src/session/signInRecovery.ts`).
+reconnect stopped for want of a sign-in, terminals or not (on a phone the user
+leaves the workspace to sign in, which detaches them). The sign-in only
+registers them (`src/session/signInRecovery.ts`): its own account entry locks
+and re-prepares the key vault first, re-minting the handles a dial uses, so
+the platform dials them — the dial the banner's Reconnect button makes — when
+the vault is unlocked, or when the entry finds the account has no vault. The
+connection is back up before the user returns to the host, and their tap
+attaches a terminal to it.
 
 See [js-first-rewrite-foundation.md](js-first-rewrite-foundation.md),
 [js-first-rewrite-inventory.md](js-first-rewrite-inventory.md) and

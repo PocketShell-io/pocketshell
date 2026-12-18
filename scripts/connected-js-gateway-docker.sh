@@ -48,12 +48,16 @@ GATEWAY_SRC="${POCKETSHELL_GATEWAY_SRC:-}"
 TLS_PORT=3287
 PREPARE_ONLY=0
 TEST_ONLY=0
+# Iteration only: one journey of the class, and the result checkers are skipped
+# (they require the whole class). Never evidence.
+ONLY=""
 test_class="com.pocketshell.app.smoke.GatewayDockerJourneyTest"
 
 usage() {
   cat <<'USAGE'
 Usage: scripts/connected-js-gateway-docker.sh [--gateway-src DIR] [--suffix TOKEN] [--run-id ID]
                                               [--tls-port PORT] [--prepare-only|--test-only]
+                                              [--only METHOD]
 
 Build and run the packaged gateway journey (GatewayDockerJourneyTest).
 Evidence lands in android/app/build/outputs/js-gateway/<run-id>/ and is checked
@@ -69,6 +73,8 @@ Options:
                      adb reverse (default: 3287)
   --prepare-only     Build the gateway binaries and the suffixed APKs, no AVD
   --test-only        Run the prepared build on one API 35+ emulator
+  --only METHOD      Iteration only: run this one journey and skip the result
+                     checkers (they need the whole class); not evidence
 USAGE
 }
 
@@ -85,10 +91,14 @@ while [[ $# -gt 0 ]]; do
     --tls-port) [[ $# -ge 2 ]] || fail '--tls-port needs a port'; TLS_PORT="$2"; shift 2 ;;
     --prepare-only) PREPARE_ONLY=1; shift ;;
     --test-only) TEST_ONLY=1; shift ;;
+    --only) [[ $# -ge 2 ]] || fail '--only needs a journey (method) name'; ONLY="$2"; shift 2 ;;
     --help|-h) usage; exit 0 ;;
     *) fail "unknown argument: $1" ;;
   esac
 done
+
+[[ -z "$ONLY" || "$ONLY" =~ ^[A-Za-z][A-Za-z0-9]*$ ]] || fail "--only needs one method name (got: $ONLY)"
+[[ -z "$ONLY" ]] || test_class="$test_class#$ONLY"
 
 [[ "$SUFFIX" =~ ^[A-Za-z0-9._]*gwlane[A-Za-z0-9._]*$ ]] || fail "suffix must match [A-Za-z0-9._]+ and contain gwlane (got: $SUFFIX)"
 [[ "$RUN_ID" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{2,40}$ ]] || fail 'run ID must be 3-41 path-safe characters'
@@ -377,7 +387,7 @@ pocketshell_gateway_phone_clock_record after \
     "$ANDROID_SERIAL" "$ARTIFACTS_DIR/host/phone-clock.jsonl" >&2
 pocketshell_run_without_avd_lock_fd "$ADB" -s "$ANDROID_SERIAL" exec-out screencap -p > "$ARTIFACTS_DIR/final-screen.png" 2>/dev/null || true
 mkdir -p "$ARTIFACTS_DIR/screenshots"
-for shot in me-stalled-terminal account-direct-picker account-direct-trust account-direct-terminal account-direct-resumed-terminal account-direct-gateway-terminal account-direct-returned-terminal pin-mismatch device-offline terminal-io vault-unlocked-gateway-hosts vault-gateway-connected after-reconnect trusted-vault-servers trusted-vault-terminal trusted-vault-tampered trusted-vault-foreign authloss-initial-terminal authloss-login-required authloss-unlock-cancelled authloss-recovered-terminal onboarding-before-google onboarding-account-unavailable onboarding-wrong-phrase onboarding-existing-terminal onboarding-create-first-vault onboarding-create-unavailable onboarding-created-empty-servers onboarding-created-vault-reopened; do
+for shot in revive-stranded revive-sign-in-offered revive-revived revive-recovered-terminal revive-initial-terminal me-stalled-terminal account-direct-picker account-direct-trust account-direct-terminal account-direct-resumed-terminal account-direct-gateway-terminal account-direct-returned-terminal pin-mismatch device-offline terminal-io vault-unlocked-gateway-hosts vault-gateway-connected after-reconnect trusted-vault-servers trusted-vault-terminal trusted-vault-tampered trusted-vault-foreign authloss-initial-terminal authloss-login-required authloss-unlock-cancelled authloss-recovered-terminal onboarding-before-google onboarding-account-unavailable onboarding-wrong-phrase onboarding-existing-terminal onboarding-create-first-vault onboarding-create-unavailable onboarding-created-empty-servers onboarding-created-vault-reopened; do
   pocketshell_run_without_avd_lock_fd "$ADB" -s "$ANDROID_SERIAL" pull "/data/local/tmp/gwlane-$shot.png" "$ARTIFACTS_DIR/screenshots/$shot.png" >/dev/null 2>&1 || true
   pocketshell_run_without_avd_lock_fd "$ADB" -s "$ANDROID_SERIAL" shell rm -f "/data/local/tmp/gwlane-$shot.png" >/dev/null 2>&1 || true
 done
@@ -394,6 +404,10 @@ collect_and_stop_fixture
 
 pocketshell_run_without_avd_lock_fd "$ADB" -s "$ANDROID_SERIAL" shell rm -f "$DEVICE_VAULT_FIXTURE" >/dev/null 2>&1 || true
 (( test_status == 0 )) || fail "connected gateway journey failed (exit $test_status); evidence in $ARTIFACTS_DIR"
+if [[ -n "$ONLY" ]]; then
+  printf 'NOTE: --only %s is an iteration run: the result checkers are skipped, this is not evidence\n' "$ONLY"
+  exit 0
+fi
 
 "$ROOT_DIR/scripts/check-js-gateway-results.py" \
   --results-dir "$ARTIFACTS_DIR/instrumentation-results" \

@@ -176,7 +176,8 @@ public final class HttpSyncTransport implements GoogleSyncSession.Transport {
                 network = null;
                 // The default pool cannot promise a fresh socket: a retry with no network fails here
                 // rather than reusing the socket that just failed.
-                if (freshPool) throw new IOException("no active network for a fresh connection");
+                // A ConnectException: the request never left the phone, as callers classify it.
+                if (freshPool) throw new java.net.ConnectException("no active network for a fresh connection");
                 return (HttpURLConnection) url.openConnection();
             }
             if (freshPool || network == null || !network.equals(active)) network = active;

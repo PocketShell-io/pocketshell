@@ -156,8 +156,12 @@ public final class AppSessionTest {
         } catch (IllegalArgumentException expected) { }
         try {
             AppSession.issue(refresh(1), access(2), AppSession.MAX_ACCESS_LIFETIME_SECONDS + 1, NOW, SUB, EMAIL);
-            fail("the backend caps an access token at 15 minutes");
+            fail("not a sane lifetime");
         } catch (IllegalArgumentException expected) { }
+        // Longer than today's fifteen minutes is the backend's decision, not a malformed answer.
+        AppSession longer = AppSession.issue(refresh(1), access(2), 3600, NOW, SUB, EMAIL);
+        assertEquals("spent until a minute before it expires, whenever that is",
+                NOW + 3600 - AppSession.ACCESS_REFRESH_MARGIN_SECONDS, longer.refreshBeforeEpochSeconds);
         try {
             AppSession.issue(refresh(1), access(2), 900, NOW, "sub with spaces", EMAIL);
             fail("a subject is an identifier");
@@ -389,6 +393,40 @@ public final class AppSessionTest {
     }
 
     @Test
+    public void aSignOutWhileARefreshAnswerIsInFlightEndsTheSessionTheBackendJustRotated() throws Exception {
+        signIn(3600);
+        now += 900;
+        backend.rotated = new CountDownLatch(1);
+        backend.answerReleased = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<Integer> syncing = pool.submit(() -> session.request("GET", "main", null).status);
+            assertTrue("the backend rotated, and its answer is still on the way", backend.rotated.await(10, TimeUnit.SECONDS));
+            Future<?> signingOut = pool.submit(() -> {
+                try {
+                    session.signOut();
+                } catch (SyncAuthException error) {
+                    throw new IllegalStateException(error);
+                }
+                return null;
+            });
+            // The sign-out must wait for that answer rather than end a pair the
+            // rotation has already retired.
+            backend.answerReleased.countDown();
+            signingOut.get(10, TimeUnit.SECONDS);
+            assertEquals(Integer.valueOf(200), syncing.get(10, TimeUnit.SECONDS));
+        } finally {
+            backend.answerReleased.countDown();
+            pool.shutdownNow();
+        }
+        assertEquals("the logout carried the pair the rotation had just issued, not the retired one",
+                "Bearer " + access(102), backend.requests.stream().filter((sent) -> sent.path.equals("/app/logout"))
+                        .findFirst().orElseThrow().authorization);
+        assertEquals(1, backend.logouts);
+        assertFalse(session.status().signedIn);
+    }
+
+    @Test
     public void aRefreshWhoseAnswerWasLostIsAskedForAgainAtOnceInsideTheLeeway() throws Exception {
         signIn(3600);
         now += 900;
@@ -404,7 +442,7 @@ public final class AppSessionTest {
     }
 
     @Test
-    public void aRefreshThatCouldNotConnectIsNotSentAgainAtOnce() throws Exception {
+    public void aRefusedConnectionIsAskedAgainWithTheNextRequestNotAfterAPause() throws Exception {
         signIn(3600);
         now += 3600 + 900; // past the ID token too: there is no fallback bearer here
         backend.connectRefused = true;
@@ -416,6 +454,27 @@ public final class AppSessionTest {
         }
         assertEquals("nothing reached the backend, so nothing was retired: one attempt", 1, backend.refreshes);
         assertEquals("the session is kept", access(101), stored().accessToken);
+
+        backend.connectRefused = false;
+        assertEquals("the network is back: the next request asks at once, no pause to wait out",
+                200, session.request("GET", "main", null).status);
+        assertEquals(2, backend.refreshes);
+        assertEquals(access(102), stored().accessToken);
+    }
+
+    @Test
+    public void aRefusedConnectionAfterAnAttemptThatMayHaveRetiredTheTokenIsStillAskedAgain() throws Exception {
+        signIn(3600);
+        now += 900;
+        backend.loseNextAnswer = true; // attempt 1: the backend rotated, and its answer was lost
+        backend.refreshFault = (attempt) -> attempt == 2 ? new java.net.ConnectException("Connection refused") : null;
+
+        assertEquals(200, session.request("GET", "main", null).status);
+        assertEquals("the first attempt retired the token and lost its answer: a refused socket after it ends nothing",
+                GoogleSyncSession.REFRESH_ATTEMPTS, backend.refreshes);
+        assertTrue("every attempt carried the token the first one retired, inside the backend's leeway",
+                backend.refreshTokens.stream().allMatch((body) -> body.equals(backend.refreshTokens.get(0))));
+        assertEquals(access(103), stored().accessToken);
     }
 
     @Test
@@ -440,18 +499,25 @@ public final class AppSessionTest {
     public void aRateLimitedOrMalformedRefreshAnswerKeepsTheSession() throws Exception {
         signIn(3600);
         now += 3600 + 900; // past the ID token too: there is no fallback bearer here
-        for (String answer : new String[] {
-                "{\"error\":\"rate_limited\"}", // with status 429 below
+        // 403 is in the list on purpose: only a 401 is the backend's verdict on
+        // a session, so a proxy or a WAF that refuses must not sign out.
+        String[] answers = {
+                "{\"error\":\"rate_limited\"}",
+                "{\"message\":\"Forbidden\"}",
+                "{\"message\":\"Internal Server Error\"}",
                 "{\"refresh_token\":\"garbage\",\"access_token\":\"nope\",\"expires_in\":900}",
                 "{\"refresh_token\":\"psr_Z9y8X7w6V5u4T3s2R1q0Pon_" + secret(2) + "\",\"access_token\":\"psa_Z9y8X7w6V5u4T3s2R1q0Pon_" + secret(2) + "\",\"expires_in\":900}",
-                "{\"refresh_token\":\"" + refresh(102) + "\",\"access_token\":\"" + access(102) + "\",\"expires_in\":90000}",
+                "{\"refresh_token\":\"" + refresh(102) + "\",\"access_token\":\"" + access(102) + "\",\"expires_in\":"
+                        + (AppSession.MAX_ACCESS_LIFETIME_SECONDS + 1) + "}",
                 "not json",
-        }) {
-            backend.refreshStatus = answer.contains("rate_limited") ? 429 : 200;
-            backend.refreshBody = answer;
+        };
+        int[] statuses = {429, 403, 502, 200, 200, 200, 200};
+        for (int i = 0; i < answers.length; i++) {
+            backend.refreshStatus = statuses[i];
+            backend.refreshBody = answers[i];
             try {
                 session.request("GET", "main", null);
-                fail("a bad answer is not a session: " + answer);
+                fail("a bad answer is not a session: " + answers[i]);
             } catch (SyncAuthException expected) {
                 assertEquals(SyncAuthException.NETWORK, expected.code);
             }
@@ -460,7 +526,58 @@ public final class AppSessionTest {
             assertTrue(session.status().signedIn);
             now += GoogleSyncSession.REFRESH_RETRY_BACKOFF_SECONDS;
         }
-        assertEquals("the backend's answer is never trusted to be a pair", 5, backend.refreshes);
+        assertEquals("the backend's answer is never trusted to be a pair", answers.length, backend.refreshes);
+    }
+
+    // --- a backend without session routes ----------------------------------------
+
+    @Test
+    public void aBackendWithoutSessionRoutesIsBackWhereTheIdTokenCarriesTheSignIn() throws Exception {
+        signIn(3600);
+        now += 900; // the access token needs a refresh; the ID token is still good
+        backend.refreshMissing = true;
+        backend.sessions = false;
+
+        assertEquals(200, session.request("GET", "main", null).status);
+        assertEquals(list("POST /auth/app/session", "POST /auth/app/refresh", "POST /auth/app/session", "GET /settings/main"), paths());
+        assertEquals("the ID token carried it on the Google route", "Bearer " + backend.idToken,
+                backend.requests.get(backend.requests.size() - 1).authorization);
+        assertNull("the session is forgotten, not kept for a backend that has no routes for it", store.session);
+        assertEquals("and the sign-in itself stays", backend.idToken, store.idToken);
+        assertTrue(session.status().signedIn);
+    }
+
+    @Test
+    public void withoutSessionRoutesAnExpiredIdTokenEndsTheSignInAsBefore() throws Exception {
+        signIn(3600);
+        now += 3600 + 900;
+        backend.refreshMissing = true;
+        backend.sessions = false;
+
+        try {
+            session.request("GET", "main", null);
+            fail("a backend without sessions has no durable sign-in");
+        } catch (SyncAuthException expected) {
+            assertEquals(SyncAuthException.NOT_SIGNED_IN, expected.code);
+        }
+        assertEquals(list("POST /auth/app/session", "POST /auth/app/refresh"), paths());
+        assertNull(store.session);
+        assertNull(store.idToken);
+        assertFalse(session.status().signedIn);
+    }
+
+    @Test
+    public void a404OnTheSessionMeRouteForgetsTheSessionAndAsksWithTheIdToken() throws Exception {
+        signIn(3600);
+        now += 10; // the access token is still current: no refresh would tell
+        backend.sessions = false;
+        backend.appMeMissing = true;
+
+        assertEquals(200, session.request("GET", null, null).status);
+        assertEquals(list("POST /auth/app/session", "GET /app/me", "POST /auth/app/session", "GET /me"), paths());
+        assertEquals("Bearer " + backend.idToken, backend.requests.get(3).authorization);
+        assertNull(store.session);
+        assertTrue(session.status().signedIn);
     }
 
     // --- a refused access token ---------------------------------------------------
@@ -682,6 +799,14 @@ public final class AppSessionTest {
         boolean loseNextAnswer;
         /** The phone cannot even connect for a refresh. */
         boolean connectRefused;
+        /** A fault to throw at a refresh attempt, by its number (the first is 1); null for none. */
+        java.util.function.IntFunction<IOException> refreshFault;
+        /** A deployment without app sessions: the routes do not exist. */
+        boolean refreshMissing;
+        boolean appMeMissing;
+        /** A refresh answer held back after the backend rotated: counted down, then awaited. */
+        volatile CountDownLatch rotated;
+        volatile CountDownLatch answerReleased;
         /** The backend's leeway: how long a retired refresh token is still taken as a lost answer's retry. */
         static final long LEEWAY_SECONDS = 30L;
         String retiredToken;
@@ -705,6 +830,7 @@ public final class AppSessionTest {
             requests.add(new Sent(method, path, headers, body));
             if (offline) throw new IOException("offline");
             if (offlineRefreshOnly && path.equals("/auth/app/refresh")) throw new IOException("offline");
+            if (appMeMissing && path.equals("/app/me")) return new GoogleSyncSession.Response(404, "{\"message\":\"Not Found\"}");
             if (path.equals("/auth/app/session")) {
                 if (!sessions) return new GoogleSyncSession.Response(404, "{\"message\":\"Not Found\"}");
                 if (!("Bearer " + idToken).equals(authorization)) return new GoogleSyncSession.Response(401, "{\"message\":\"Unauthorized\"}");
@@ -715,7 +841,10 @@ public final class AppSessionTest {
                 refreshes += 1;
                 refreshTokens.add(body);
                 store.log.add("refresh");
+                if (refreshMissing) return new GoogleSyncSession.Response(404, "{\"message\":\"Not Found\"}");
                 if (connectRefused) throw new java.net.ConnectException("Connection refused");
+                IOException fault = refreshFault == null ? null : refreshFault.apply(refreshes);
+                if (fault != null) throw fault;
                 if (refreshStatus != 200) return new GoogleSyncSession.Response(refreshStatus, "{\"error\":\"rate_limited\"}");
                 if (refreshBody != null) return new GoogleSyncSession.Response(200, refreshBody);
                 boolean current = presented(refresh(refresh)).equals(body);
@@ -728,6 +857,14 @@ public final class AppSessionTest {
                 retiredToken = refresh(refresh);
                 if (current) retiredAt = now; // a retry leaves the window where it started
                 String answer = pair();
+                if (rotated != null) {
+                    rotated.countDown();
+                    try {
+                        answerReleased.await();
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
                 if (loseNextAnswer) {
                     loseNextAnswer = false;
                     throw new IOException("Connection reset");
@@ -735,6 +872,10 @@ public final class AppSessionTest {
                 return new GoogleSyncSession.Response(200, answer);
             }
             if (path.equals("/app/logout")) {
+                // As the backend does: only the session's current access token ends it.
+                if (!("Bearer " + access(access)).equals(authorization)) {
+                    return new GoogleSyncSession.Response(401, "{\"error\":\"invalid_token\"}");
+                }
                 logouts += 1;
                 return new GoogleSyncSession.Response(204, "");
             }
