@@ -42,6 +42,29 @@ keeps an instrumented process at foreground-service priority. The
 `background-hold` lane therefore launches the app without instrumentation and
 drives it over CDP.
 
+The reconnect ladder is Android's own choice, made where the platform creates
+its controllers (`src/session/reconnectLadder.ts`): the 0.4.x rungs
+`[0, 1, 2, 5, 10, 20, 30, 30]` s (pocketshell #1654), 98 s of patience over
+eight dials. Core's default of five dials in 3.75 s gives up on a phone
+faster than its network comes back. A refusal that redialling cannot heal (a
+refused login, a sign-in the gateway will not take) still ends the ladder
+after one dial.
+
+The sign-in is durable (#3199). The 1-hour Google ID token has no silent
+renewal on Android (#3189), so right after the interactive sign-in the sync
+backend issues an app session: a refresh token in the Keystore-encrypted
+sign-in record and a 15-minute access token renewed over HTTP. Every sync,
+vault and gateway-broker request is then spent with the access token on the
+backend's `/app/*` routes (`GoogleSyncSession`). Only a refresh the backend
+refuses signs out — a revoked or replayed session, an owner revoke, or the
+user's own sign-out, which also ends the session on the backend. A refresh
+that fails on the network keeps the session and falls back to the ID token
+while that is still valid. The backend contract is pocketshell-sync
+`docs/APP-SESSIONS.md`. A sign-in also revives what a lost one stranded:
+`AndroidConnectionHub.waitingForSignIn()` lists the gateway connections whose
+reconnect stopped for want of a sign-in, and the platform's `sync.login`
+reconnects each one (`src/session/signInRecovery.ts`).
+
 See [js-first-rewrite-foundation.md](js-first-rewrite-foundation.md),
 [js-first-rewrite-inventory.md](js-first-rewrite-inventory.md) and
 [design-system.md](design-system.md).

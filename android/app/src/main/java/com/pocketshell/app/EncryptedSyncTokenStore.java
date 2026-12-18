@@ -15,6 +15,8 @@ import java.io.IOException;
 @SuppressWarnings("deprecation") // security-crypto 1.1.0 deprecates the helper; it remains the at-rest store used here.
 final class EncryptedSyncTokenStore implements GoogleSyncSession.TokenStore {
     static final String TOKEN_KEY = "google_id_token";
+    /** The app session record beside the ID token: the rotating refresh token and its access token (#3199). */
+    static final String SESSION_KEY = "app_session";
 
     /** Where the record lives; a seam so JVM tests can stand in for Android storage. */
     interface Backing {
@@ -71,6 +73,38 @@ final class EncryptedSyncTokenStore implements GoogleSyncSession.TokenStore {
         SharedPreferences existing = preferences(false);
         if (existing == null) return;
         if (!existing.edit().clear().commit()) {
+            throw new IOException("encrypted sign-in record was not cleared");
+        }
+    }
+
+    // --- the app session (#3199): a second value in the same encrypted record ---------------
+
+    @Override
+    public synchronized String readSession() throws IOException {
+        SharedPreferences existing = preferences(false);
+        return existing == null ? null : existing.getString(SESSION_KEY, null);
+    }
+
+    /**
+     * Only a sign-in record that exists is extended: opening a session is
+     * never what creates the file on disk (that stays the sign-in's own
+     * write, see {@link #write}). A record that vanished meanwhile (signed
+     * out elsewhere) takes no session.
+     */
+    @Override
+    public synchronized void writeSession(String session) throws IOException {
+        SharedPreferences existing = preferences(false);
+        if (existing == null) return;
+        if (!existing.edit().putString(SESSION_KEY, session).commit()) {
+            throw new IOException("encrypted sign-in record was not written");
+        }
+    }
+
+    @Override
+    public synchronized void clearSession() throws IOException {
+        SharedPreferences existing = preferences(false);
+        if (existing == null) return;
+        if (!existing.edit().remove(SESSION_KEY).commit()) {
             throw new IOException("encrypted sign-in record was not cleared");
         }
     }

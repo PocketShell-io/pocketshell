@@ -43,6 +43,20 @@ public final class GoogleSyncEnvironment {
         testTransport = null;
     }
 
+    /**
+     * A fixture sync backend that issues app sessions (pocketshell#3199).
+     *
+     * <p>A fixture without this marker stands for a backend from before app
+     * sessions: the phone's one request to open a session is answered "no
+     * such route" before it reaches the fixture, exactly as the deployed
+     * backend answered before #3199. The sign-in then keeps its ID-token
+     * behaviour and the journey's own request accounting never sees the
+     * negotiation. A journey about sessions implements this marker and
+     * answers {@code POST /auth/app/session} itself.
+     */
+    public interface AppSessionFixture {
+    }
+
     static GoogleSyncSession.SignInProvider signIn(Supplier<Activity> activity) {
         SignInFactory factory = testSignIn;
         if (factory != null) return factory.create(activity);
@@ -51,6 +65,10 @@ public final class GoogleSyncEnvironment {
 
     static GoogleSyncSession.Transport transport(android.content.Context context) {
         GoogleSyncSession.Transport transport = testTransport;
-        return transport != null ? transport : HttpSyncTransport.forSync(context);
+        if (transport == null) return HttpSyncTransport.forSync(context);
+        if (transport instanceof AppSessionFixture) return transport;
+        return (method, url, headers, body) -> url.endsWith(GoogleSyncSession.SESSION_CREATE_PATH)
+                ? new GoogleSyncSession.Response(404, "{\"message\":\"Not Found\"}")
+                : transport.send(method, url, headers, body);
     }
 }

@@ -1225,6 +1225,21 @@
         "sends a whole, non-negative window and rejects a stale reply"
       ]
     },
+    "tests/unit/androidReconnectLadder.test.ts": {
+      "suite": "Android reconnect ladder and sign-in revival (#3160, #3199)",
+      "tests": [
+        "is the 0.4.x ladder: eight rungs and 98 s of patience",
+        "hands every Android controller the rungs and nothing else",
+        "keeps redialling through a six-dial outage where the default ladder gave up",
+        "still stops after one dial when redialling cannot help",
+        "gives up honestly after the eighth dial, not forever",
+        "names exactly the connections that stopped for want of a sign-in, with terminals open",
+        "a gateway reconnect the sign-in refused is stranded, and reconnects once the sign-in is back",
+        "a sign-in reconnects every stranded connection, and only after the sign-in succeeded",
+        "a cancelled or failed sign-in revives nothing",
+        "a revival that fails leaves the connection on its banner"
+      ]
+    },
     "tests/unit/fastKeysDock.test.ts": {
       "suite": "shared-shell fast-key dock",
       "tests": [

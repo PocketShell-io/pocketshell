@@ -18,6 +18,8 @@ import { createAccountHostKeys } from '@/platform/android/accountHosts';
 import { androidSync } from '@/platform/android/sync';
 import type { ConnectionJournalEntry } from '@/platform/android/connectionHub';
 import { createLocalTrustStore } from '@/platform/android/trustStore';
+import { androidControllerOptions } from '@/session/reconnectLadder';
+import { withSignInRecovery } from '@/session/signInRecovery';
 import { ADD_HOST_ROUTE, openAccountRoute, openAddHostRoute } from './router';
 import { createAccountHostKeyPrompt } from './accountHostKey';
 import { createAndroidTrustedHosts } from '@/platform/android/trustedHosts';
@@ -149,6 +151,14 @@ export function lockAndroidVaultAfterAuthLoss(): Promise<void> {
 
 const syncApi: typeof baseSyncApi = {
   ...baseSyncApi,
+  // Signing in again (#3199) also revives what a lost sign-in stranded: every
+  // gateway connection whose reconnect stopped for want of a sign-in gets the
+  // dial the banner's Reconnect button makes.
+  login: withSignInRecovery({
+    login: () => baseSyncApi.login(),
+    stranded: () => androidPlatform.hub.waitingForSignIn(),
+    reconnect: (connectionId) => androidPlatform.api.ssh.reconnect?.(connectionId) ?? Promise.resolve(false),
+  }),
   // Signing out locks the vault, wipes the held keys and forgets this
   // device's remembered vault key for every account.
   logout: async () => {
@@ -166,7 +176,9 @@ const syncApi: typeof baseSyncApi = {
 const nativeTransports = loadSshTransportCapabilities();
 
 export const androidPlatform = createAndroidPlatform({
-  createController: () => new ConnectionController({ capability: sshCapability, trustStore }),
+  // The 0.4.x reconnect ladder (eight rungs, 98 s): core's five-dial default
+  // gave up on a phone faster than its network came back (#3160, #1654).
+  createController: () => new ConnectionController(androidControllerOptions({ capability: sshCapability, trustStore })),
   hosts: androidHosts,
   lifecycle: capacitorLifecycle,
   backgroundGraceMs: sharedBackgroundGraceMs,

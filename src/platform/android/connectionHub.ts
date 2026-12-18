@@ -582,7 +582,7 @@ export class AndroidConnectionHub {
 
   /**
    * The network became usable again (a new default network, or Android
-   * lifting this app's block): retry every connection whose reconnect
+   * lifting its app's block): retry every connection whose reconnect
    * ladder gave up, with a fresh budget (#3160). A connection the user chose
    * to leave closed, or one waiting on a host-key decision, is left alone.
    */
@@ -590,6 +590,18 @@ export class AndroidConnectionHub {
     const stranded = [...this.records.values()].filter((record) => gaveUp(record.controller.getSnapshot()));
     await Promise.all(stranded.map((record) => record.controller.reconnect().catch(() => undefined)));
     return stranded.length;
+  }
+
+  /**
+   * The logical connections whose ladder stopped because the gateway would
+   * not take the sign-in, terminals still open (#3199). They are what a
+   * sign-in revives: each one's `api.ssh.reconnect` is the same dial the
+   * banner's Reconnect button makes.
+   */
+  waitingForSignIn(): string[] {
+    return [...this.records.values()]
+      .filter((record) => waitingForSignIn(record.controller.getSnapshot()))
+      .map((record) => record.id);
   }
 
   /** Test and diagnostics view of the registry. */
@@ -765,6 +777,15 @@ export function nativeErrorMessage(error: unknown): string {
  */
 export function gaveUp(snapshot: ConnectionSnapshot): boolean {
   return snapshot.phase === 'lost' && snapshot.trustDecision === null && snapshot.error !== RECONNECT_DECLINED_MESSAGE;
+}
+
+/**
+ * A connection the ladder gave up on because the gateway would not take the
+ * sign-in (`sign_in_required`), with its terminals still open. Redialling
+ * cannot heal it; a sign-in does (#3199).
+ */
+export function waitingForSignIn(snapshot: ConnectionSnapshot): boolean {
+  return snapshot.phase === 'lost' && snapshot.gatewayFailure?.kind === 'sign_in_required' && snapshot.terminals.length > 0;
 }
 
 /** No usable transport under this logical connection right now. */

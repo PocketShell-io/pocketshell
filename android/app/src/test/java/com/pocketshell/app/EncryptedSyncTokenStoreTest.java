@@ -101,6 +101,28 @@ public final class EncryptedSyncTokenStoreTest {
         assertEquals("token-2", new EncryptedSyncTokenStore(backing).read());
     }
 
+    @Test public void theAppSessionLivesBesideTheTokenInsideTheSameRecord() throws Exception {
+        // #3199: opening a session is never what creates the record; only a sign-in is.
+        new EncryptedSyncTokenStore(backing).writeSession("{\"refresh\":\"x\"}");
+        assertFalse("a session alone must not create " + backing.record, backing.record.exists());
+        assertEquals("a session alone must not open encrypted storage", 0, backing.opens);
+
+        EncryptedSyncTokenStore store = new EncryptedSyncTokenStore(backing);
+        store.write("token-1");
+        store.writeSession("{\"refresh\":\"x\"}");
+        EncryptedSyncTokenStore restarted = new EncryptedSyncTokenStore(backing);
+        assertEquals("token-1", restarted.read());
+        assertEquals("{\"refresh\":\"x\"}", restarted.readSession());
+
+        restarted.clearSession();
+        assertEquals("the ID token outlives the session record", "token-1", restarted.read());
+        assertNull(new EncryptedSyncTokenStore(backing).readSession());
+
+        restarted.clear();
+        assertNull(new EncryptedSyncTokenStore(backing).read());
+        assertNull(new EncryptedSyncTokenStore(backing).readSession());
+    }
+
     @Test public void separateEncryptedStoreHandlesShareAuthStateButUnrelatedBackingDoesNot() throws Exception {
         EncryptedSyncTokenStore first = new EncryptedSyncTokenStore(backing);
         EncryptedSyncTokenStore second = new EncryptedSyncTokenStore(backing);

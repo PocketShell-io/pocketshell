@@ -33,6 +33,7 @@ REQUIRED_CLASSES=(
   com.pocketshell.app.GatewayTunnelTlsTest
   com.pocketshell.app.GoogleSyncSessionGatewayExchangeTest
   com.pocketshell.app.GoogleSyncSessionTest
+  com.pocketshell.app.AppSessionTest
   com.pocketshell.app.GoogleSyncSessionRequestBudgetTest
   com.pocketshell.app.HttpSyncTransportTest
   com.pocketshell.app.KeyHandleConnectFailuresTest

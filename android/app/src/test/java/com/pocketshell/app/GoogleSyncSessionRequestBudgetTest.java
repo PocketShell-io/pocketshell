@@ -268,6 +268,11 @@ public final class GoogleSyncSessionRequestBudgetTest {
         @Override public GoogleSyncSession.Response send(String method, String url, Map<String, String> headers, String body)
                 throws IOException {
             String path = url.substring(API.length());
+            if (url.endsWith(GoogleSyncSession.SESSION_CREATE_PATH)) {
+                // #3199: this fake backend has no app sessions (as the real one did not
+                // before); the ID-token tests never see the session negotiation.
+                return new GoogleSyncSession.Response(404, "{\"message\":\"Not Found\"}");
+            }
             requests.add(method + " " + path);
             if (path.equals(gatedPath)) {
                 entered.countDown();
