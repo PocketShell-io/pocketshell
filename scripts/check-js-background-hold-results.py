@@ -112,7 +112,10 @@ def check_beyond(name: str, data: dict) -> None:
 
 def check_network(name: str, data: dict) -> None:
     before, after = data["before"], data["after"]
-    need("Could not reconnect" in (data.get("gaveUpBanner") or ""), f"{name}: the ladder never gave up, so nothing was proven")
+    banner = data.get("gaveUpBanner") or ""
+    need("Could not reconnect" in banner, f"{name}: the ladder never gave up, so nothing was proven")
+    # pocketshell#3160: the give-up is the 0.4.x ladder's — eight dials — not a shorter one wired in its place.
+    need("after 8 attempts" in banner, f"{name}: the ladder gave up before its eighth dial: {banner!r}")
     need(after["live"]["selectedId"] == before["live"]["selectedId"], f"{name}: a different session was re-attached")
     need(after["live"]["transportId"] != before["live"]["transportId"], f"{name}: no fresh transport")
     need(not after.get("banner"), f"{name}: the give-up banner stayed on screen")
@@ -190,7 +193,7 @@ def self_test() -> None:
         "bannersSinceLeaving": [],
     }
     network = {
-        "gaveUpBanner": "Could not reconnect to 10.0.2.2 after 5 attempts.",
+        "gaveUpBanner": "Could not reconnect to 10.0.2.2 after 8 attempts.",
         "before": {"live": {"transportId": "t", "selectedId": "s"}},
         "after": {"live": {"transportId": "u", "selectedId": "s"}, "banner": "", "terminal": "$ echo\nA_42\n$"},
         "markers": ["A_42", "B_42"],
@@ -257,6 +260,8 @@ def self_test() -> None:
     expect_fail("a blank pane while reconnecting", lambda c: c[CASES[3]]["duringReconnect"].update(terminal=""))
     expect_fail("a hold past grace", lambda c: c[CASES[3]]["samples"][0].update(notification={"text": HOLD_TEXT}))
     expect_fail("a ladder that never gave up", lambda c: c[CASES[4]].update(gaveUpBanner=""))
+    expect_fail("a ladder that gave up before the 0.4.x rungs ran out",
+                lambda c: c[CASES[4]].update(gaveUpBanner="Could not reconnect to 10.0.2.2 after 5 attempts."))
     expect_fail("network case without its scrollback", lambda c: c[CASES[4]]["after"].update(terminal="$"))
     expect_fail("a banner left on screen", lambda c: c[CASES[4]]["after"].update(banner="Could not reconnect"))
     fgs_crash = ("11-18 12:26:00.486  8567  8567 E AndroidRuntime: FATAL EXCEPTION: main\n"

@@ -427,6 +427,37 @@ public final class AppSessionTest {
     }
 
     @Test
+    public void aSignInThatLandsWhileTheSignOutIsStillRevokingIsTheNewerIntentAndStays() throws Exception {
+        signIn(3600);
+        String signedOutToken = store.idToken;
+        backend.logoutHeld = new CountDownLatch(1);
+        backend.logoutReleased = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> signingOut = pool.submit(() -> {
+                try {
+                    session.signOut();
+                } catch (SyncAuthException error) {
+                    throw new IllegalStateException(error);
+                }
+                return null;
+            });
+            assertTrue("the old session's revoke is on its way", backend.logoutHeld.await(10, TimeUnit.SECONDS));
+            now += 10;
+            signIn(3600); // a newer intent, while the sign-out still waits for the backend
+            backend.logoutReleased.countDown();
+            signingOut.get(10, TimeUnit.SECONDS);
+        } finally {
+            backend.logoutReleased.countDown();
+            pool.shutdownNow();
+        }
+        assertEquals("the old session was still ended on the backend", 1, backend.logouts);
+        assertTrue("the sign-in that came last is the one that stands", session.status().signedIn);
+        assertNotEquals(signedOutToken, store.idToken);
+        assertEquals(access(102), stored().accessToken);
+    }
+
+    @Test
     public void aRefreshWhoseAnswerWasLostIsAskedForAgainAtOnceInsideTheLeeway() throws Exception {
         signIn(3600);
         now += 900;
@@ -801,6 +832,9 @@ public final class AppSessionTest {
         boolean connectRefused;
         /** A fault to throw at a refresh attempt, by its number (the first is 1); null for none. */
         java.util.function.IntFunction<IOException> refreshFault;
+        /** A logout answer held back: counted down once the request arrived, then awaited. */
+        volatile CountDownLatch logoutHeld;
+        volatile CountDownLatch logoutReleased;
         /** A deployment without app sessions: the routes do not exist. */
         boolean refreshMissing;
         boolean appMeMissing;
@@ -875,6 +909,14 @@ public final class AppSessionTest {
                 // As the backend does: only the session's current access token ends it.
                 if (!("Bearer " + access(access)).equals(authorization)) {
                     return new GoogleSyncSession.Response(401, "{\"error\":\"invalid_token\"}");
+                }
+                if (logoutHeld != null) {
+                    logoutHeld.countDown();
+                    try {
+                        logoutReleased.await();
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
                 }
                 logouts += 1;
                 return new GoogleSyncSession.Response(204, "");

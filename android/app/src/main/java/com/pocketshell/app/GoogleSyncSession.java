@@ -419,6 +419,9 @@ public final class GoogleSyncSession {
             if (session != null) revokeAppSession(session, epoch);
         }
         synchronized (authentication) {
+            // A sign-in that landed while the revoke was in flight is the
+            // newer intent: its record is not this sign-out's to wipe.
+            if (epoch != authentication.credentialEpoch) return;
             authentication.invalidated = true;
             authentication.forgetIdentity();
             authentication.credentialEpoch++;
