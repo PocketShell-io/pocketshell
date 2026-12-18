@@ -31,7 +31,8 @@ import { createAndroidAttachments } from './attachments';
 import type { PocketShellApi } from '@ui/app/api';
 import {
   hasGatewayMarker,
-  resolveSessionName, freeSessionNameCommand, reposListCommand,
+  resolveSessionName, sessionNameCandidates, listingHoldsSessionName, sessionTakenAnywhereCommand,
+  createdSessionName, reposListCommand,
   parseReposJson, classifyReposFailure, mergeRepos, pathAwareCommand,
   normaliseProjectFolderName, childPath, mkdirCommand, reposCloneCommand, firstNonEmptyLine,
   aplexerRenameCommand, aplexerAckCommand, isAplexerNotFound, isAplexerAckNotFound, sanitisePart,
@@ -43,6 +44,7 @@ import {
   type ConnectResult,
   type HomeResult,
   type HostEntry,
+  type SessionSummary,
   type SshHostTarget,
 } from '@pocketshell/core';
 import { AndroidConnectionHub, type ConnectionJournalEntry, type TofuDecision } from './connectionHub';
@@ -285,6 +287,40 @@ export function createAndroidPlatform(deps: AndroidApiDeps): AndroidPlatform {
   pushGrace();
 
   const exec = (connectionId: string, command: string) => hub.exec(connectionId, command);
+
+  /**
+   * The first name in `base`, `base-2`, `base-3`… that no session on this
+   * host uses, for a create in `folder`.
+   *
+   * The walk used to run entirely on the host and ask only tmux. The folder's
+   * first session is aplexer-backed, so tmux called its name free,
+   * `pocketshell sessions create` (attach-or-create) handed back that open
+   * session, and the phone refused a "New session" with "already open in this
+   * folder". So a name the listing holds is now skipped without a round trip:
+   * the listing is the one view that sees aplexer sessions, and a rename
+   * shows in it at once — the old name is gone the moment the host accepts
+   * the rename. An unlisted candidate is still asked of every tmux socket,
+   * because the listing has been seen to miss tmux sessions that
+   * `has-session` finds. The common case costs the same single exec the old
+   * walk did.
+   *
+   * The probe answers 0 for taken and 1 for free. Any other exit is a host
+   * that could not answer, and reading it as "free" is the bug this function
+   * exists to fix, so it refuses instead.
+   */
+  const freeUniqueSessionName = async (
+    connectionId: string, base: string, rows: readonly SessionSummary[], folder: string,
+  ): Promise<string> => {
+    for (const candidate of sessionNameCandidates(base)) {
+      if (listingHoldsSessionName(rows, candidate, folder)) continue;
+      const probe = await exec(connectionId, sessionTakenAnywhereCommand(candidate));
+      if (probe.exitCode === 1) return candidate;
+      if (probe.exitCode !== 0) {
+        throw new Error(`Could not check whether the session name "${candidate}" is free: ${probe.stderr.trim() || `the host exited ${probe.exitCode}`}.`);
+      }
+    }
+    throw new Error('No session name is available.');
+  };
 
   /**
    * A gateway dial: the pairing names the device, the pin and the host's own
@@ -640,21 +676,18 @@ export function createAndroidPlatform(deps: AndroidApiDeps): AndroidPlatform {
       async startSession(connectionId, request) {
         try {
           const folder = await api.sftp.realPath(connectionId, request.folder);
-          const existing = (await hub.sessionsList(connectionId)).find((row) => row.path === folder && !row.agentKind);
+          const rows = await hub.sessionsList(connectionId);
+          const existing = rows.find((row) => row.path === folder && !row.agentKind);
           if (existing && request.namePolicy !== 'unique') return { ok: true, sessionName: existing.name, folder, reused: true, via: 'helper', aplexerId: existing.aplexerId ?? null, error: null, code: null };
           const home = await api.projects.home(connectionId);
-          const base = resolveSessionName(request.customName, folder, home.home);
-          let name = base;
-          if (request.namePolicy === 'unique') {
-            const free = await exec(connectionId, freeSessionNameCommand(base));
-            name = free.stdout.trim();
-            if (free.exitCode !== 0 || !/^[A-Za-z0-9_-]+$/.test(name)) throw new Error('No session name is available.');
-          }
+          let name = resolveSessionName(request.customName, folder, home.home);
+          if (request.namePolicy === 'unique') name = await freeUniqueSessionName(connectionId, name, rows, folder);
           const controller = hub.controllerOf(connectionId);
           if (!controller) throw new Error('The connection is no longer available.');
           const created = await controller.createSession(name, { cwd: folder });
           if (!created.ok) return { ok: false, sessionName: null, folder, reused: false, via: null, aplexerId: null, error: created.message, code: controller.getSnapshot().uncertainMutation ? 'create-uncertain' : 'create-failed' };
-          return { ok: true, sessionName: created.value.name, folder, reused: !created.value.created, via: created.value.id ? 'aplexer' : 'helper', aplexerId: created.value.id, error: null, code: null };
+          // Named by its tag, as every listing row is, so the optimistic row is the one the next listing confirms.
+          return { ok: true, sessionName: createdSessionName(created.value), folder, reused: !created.value.created, via: created.value.id ? 'aplexer' : 'helper', aplexerId: created.value.id, error: null, code: null };
         } catch (error) { return { ok: false, sessionName: null, folder: null, reused: false, via: null, aplexerId: null, error: String(error), code: 'create-failed' }; }
       },
       async renameSession(connectionId, from, to, ref) {

@@ -1242,6 +1242,20 @@
         "keeps every key a 48px cell with a 44px keycap in a row that cannot scroll, and lifts the closed launchers off the dock only at phone width",
         "renders nothing outside the compact layout class and follows a resize across the breakpoint (D44)"
       ]
+    },
+    "tests/unit/androidSessionNames.test.ts": {
+      "suite": "Android session names",
+      "tests": [
+        "moves a unique create past the name the folder’s open aplexer session holds",
+        "walks on through every listed suffix to the first free one",
+        "frees a renamed name at once: rename git-bots-management, then create in the same folder",
+        "walks a custom name that is already taken in the folder to -2",
+        "still skips a name only tmux holds, on any socket",
+        "leaves the folder-derived name alone when only another folder holds that tag",
+        "refuses with a sentence when every candidate is taken, and creates nothing",
+        "refuses rather than guesses when the host cannot answer the free-name probe",
+        "still hands back the folder’s open session for a non-unique create"
+      ]
     }
   }
 }
