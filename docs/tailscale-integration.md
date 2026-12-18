@@ -24,10 +24,13 @@ a real Android build.
   and dials the host's tailnet address itself. The reverse-tunnel agent on
   the host, the gateway server, the routing token and its broker, Google
   sign-in as a way to reach a host, and the pairing step all leave the path.
-- **What it does not replace.** The `pocketshell` host CLI stays where
-  sessions, usage or env are used, because that code must run where the agents
-  run ([server-setup.md](server-setup.md)). A host used as a plain terminal
-  needs nothing from PocketShell at all.
+- **What it does not replace.** The `pocketshell` host CLI, with the
+  `aplexer` runtime it bundles, stays where sessions, usage or env are used,
+  because that code must run where the agents run
+  ([server-setup.md](server-setup.md)). The phone reaches `aplexer` by running
+  `pocketshell sessions ...` inside the SSH session, so a change of network
+  path does not touch it. A host used as a plain terminal needs nothing from
+  PocketShell at all.
 - **Costs.** 22 MB per CPU architecture added to the APK, a Go toolchain in
   the build, a Tailscale login every 180 days unless expiry is turned off, a
   second device identity per phone, and a dependency on Tailscale's
@@ -97,7 +100,7 @@ core's `unsupportedTransport` decision (`src/platform/android/androidApi.ts:418`
 | Gateway | Operated by PocketShell: `gateway.pocketshell.io` | Checks the phone's token, keeps the device registry, opens streams over the host's connection. |
 | Token broker | PocketShell's sync backend, `POST /gateway/token` | Turns a Google ID token into a routing token that lives at most 300 seconds. |
 | Phone code | `GatewayTunnel`, `GatewayTokenBroker`, `GatewayPairingStore`, the origin allowlist, the close-code map | Dials, mints, pairs and classifies. |
-| Release and CI | The private gateway repository and a read token | Every packaged lane that runs the gateway fixture checks the gateway out. A pull request from a fork fails that required check, because forks never receive the token. |
+| Release and CI | The private gateway repository, `PocketShell-io/pocketshell-gateway` | A gateway change is a release there and a new vendored copy here. The `gateway-docker` lane builds the gateway and the agent from `tests/docker/gateway/gateway-source.tar.gz`, checked against a pinned commit by `.github/actions/prepare-gateway-lane/action.yml`. The lane needs no secret, so a pull request from a fork runs it. |
 
 This is the component the maintainer wants to retire.
 
@@ -170,6 +173,7 @@ primary: phone [ PocketShell ▸ tsnet node ] ══ WireGuard ══► host [ 
 | Today | With the tailnet |
 |---|---|
 | Host agent: `pocketshell gateway enroll`, `pocketshell gateway service install`, the `pocketshell-link` helper | `tailscale up` on the host. Nothing from PocketShell runs for the connection. |
+| `aplexer` and the `pocketshell` CLI on the host | Unchanged. They stay on the host and are driven through the SSH session. |
 | Gateway server and its deployment | Nothing. Peers connect directly; the fallback relay belongs to Tailscale. |
 | Routing token, token broker, Google sign-in to reach a host | One Tailscale login in the app. Google sign-in remains for settings sync. |
 | Pairing store and the pasted host-key line | The host-key step every plain host already uses. |
@@ -185,9 +189,10 @@ In the order to try them:
    up`. sshd already listens on every address; the firewall then allows port
    22 from `100.64.0.0/10` only. In the admin console, disable key expiry for
    the node or the host leaves the tailnet after 180 days. If the phone uses
-   sessions, usage or env on that host, the `pocketshell` CLI stays exactly as
-   [server-setup.md](server-setup.md) describes it. It is the host API, and a
-   change of network path does not touch it.
+   sessions, usage or env on that host, the `pocketshell` CLI and the
+   `aplexer` runtime it bundles stay exactly as
+   [server-setup.md](server-setup.md) describes them. They are the host API,
+   and a change of network path does not touch them.
 2. **A tsnet listener inside the `pocketshell` CLI** (later, optional). For a
    machine where a system-wide install is unwanted, `pocketshell` could run
    its own userspace node, as the phone does, and bridge tailnet connections
@@ -252,7 +257,7 @@ if per-read JNI shows up in SFTP or port-forward throughput.
 device transfer like the key vault. It holds `tailscaled.state`, which
 contains the node's private key. `Store` takes any implementation of one
 interface, so the values can pass through an Android Keystore-backed store,
-as `GatewayPairingStore` does.
+as `CredentialHandleVault` does for key bytes.
 
 **Lifecycle.** Core's `ConnectionController` stays the only owner of dial,
 trust, reconnect and grace (D28, D42). The node is a transport under the
@@ -324,7 +329,8 @@ Simpler than the gateway:
 - No PocketShell-operated relay, broker or device registry in the path, so
   nothing to deploy, watch or pay for on that path.
 - No sign-in to reach a host. The identity that matters is the tailnet's.
-- No enrolment token, no helper from a private feed, no pairing line to paste.
+- No enrolment token, no helper from a private-beta wheel, no pairing line to
+  paste.
 - No relay quota or availability to account for.
 - SFTP and port forwarding work as on any SSH host. The link transport has
   neither.
@@ -334,10 +340,14 @@ Simpler than the gateway:
 
 Costs and breakage:
 
-- The web client cannot embed a node. A browser opens no raw sockets and runs
-  no Go, so it needs Tailscale on the computer or it keeps the gateway. The
-  gateway was built for the browser, so retiring it is first a decision about
-  the web client.
+- Retiring the gateway is a decision about every client, not only the phone.
+  Today it is the route to a host behind NAT for the Android app, the desktop
+  and web clients (core's `src/gatewayTransport.ts` names both) and the CLI's
+  `pocketshell gateway ssh` and `gateway proxy`; the terminal client
+  (`pocketshell-tui-client`) has a `gateway` host kind as well. Desktop and
+  the CLI can use the Tailscale installed on that machine. The web client
+  cannot embed a node: a browser opens no raw sockets and runs no Go, so it
+  needs Tailscale on the computer or it keeps the gateway.
 - Every user needs a tailnet. The gateway served users with no network of
   their own.
 - A second device identity, device approval, and a login every 180 days.
@@ -365,8 +375,9 @@ Costs and breakage:
 - The fix. [PR #21152](https://github.com/tailscale/tailscale/pull/21152),
   merged 2026-09-08, adds a last-resort interface list for Android. Its first
   version left out cgo builds, which is what `gomobile` produces. A report
-  from 2026-10-11 hit exactly that, and the same reporter then started a node
-  on a physical phone with a local build tag.
+  from 2026-10-11 hit exactly that; with a local build tag that switched the
+  fallback on, the reporter's node started and carried SSH on a physical
+  Android phone.
 - The opt-in. Since v1.106 a cgo build gets that fallback with one blank
   import, `_ "tailscale.com/feature/androidbin"`
   ([678b3be66](https://github.com/tailscale/tailscale/commit/678b3be66bd73d405db24e706bcba44b705b901c)),
@@ -381,7 +392,7 @@ Costs and breakage:
   official app does from Java.
 
 **iOS: feasible in the library, nothing to do yet.** PocketShell has no iOS
-client and none is planned ([roadmap.md](roadmap.md)). The same Go library
+client, and [roadmap.md](roadmap.md) lists none. The same Go library
 builds into an XCFramework, and userspace means no Network Extension
 entitlement. An independent Swift wrapper does exactly this
 ([TailnetKit](https://github.com/willmortimer/TailnetKit), not an official
@@ -483,20 +494,22 @@ PocketShell's lap. The in-app node gives the same reach without any of it.
 2. **Ship behind the plain dial.** The node, the sign-in and the device list
    arrive. Nothing existing changes, and a user who never signs in to
    Tailscale in PocketShell sees only the hint from B.
-3. **Make the tailnet the documented route for hosts behind NAT.** The
-   gateway docs say "existing installs", `pocketshell gateway enroll` prints
-   where to go instead, and no new host agent is recommended.
+3. **Make the tailnet the documented route for hosts behind NAT.** Change the
+   gateway docs to address existing installs only, make
+   `pocketshell gateway enroll` print where to go instead, and stop
+   recommending the host agent to new users.
 4. **Retire.** On each host, `pocketshell gateway service uninstall`. Stop
    the gateway and the broker. Remove the Android gateway code, the
-   `gateway-docker` lane and its read token. Core keeps the marker validator
-   until saved hosts are migrated, because a `gateway`-marked host must not
-   fall back to plain SSH (#3059). Then cut this document and the gateway
-   docs down.
+   `gateway-docker` lane with its vendored gateway source, the CLI's
+   `gateway ssh` and `gateway proxy`, and the gateway transport of the
+   desktop and web clients. Core keeps the marker validator until saved hosts
+   are migrated, because a `gateway`-marked host must not fall back to plain
+   SSH (#3059). Then cut this document and the gateway docs down.
 
 Three things must be true before step 4:
 
-- The web client has an answer: Tailscale on the computer as a prerequisite,
-  or the gateway stays for the browser.
+- Every client has an answer. Web, desktop and the CLI either require
+  Tailscale on that computer, or the gateway stays for them.
 - The gateway's logs show no dials for an agreed period.
 - Every enrolled host has moved.
 
@@ -566,8 +579,8 @@ Step 3, product issues, only after a pass:
 
 ## Open questions for the maintainer
 
-- Does the web client keep the gateway, or does Tailscale on the computer
-  become a prerequisite and the gateway go?
+- Web, desktop and the CLI: does Tailscale on that computer become a
+  prerequisite for them, or does the gateway stay for them?
 - Is a Tailscale login every 180 days acceptable, or should setup walk the
   user through turning key expiry off?
 - Should PocketShell's node take tailnet dials when the Tailscale app is
