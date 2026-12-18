@@ -99,8 +99,9 @@ The dev box is reached on its public IPv4 address, port 22.
   22 on the tailnet address only and authenticates by node identity instead
   of SSH keys ([Tailscale SSH](https://tailscale.com/kb/1193/tailscale-ssh)).
   The server source handles sessions, SFTP, local and remote TCP forwarding
-  and agent forwarding (`ssh/tailssh/tailssh.go:652-672` and `:1497` in the
-  [Tailscale repo](https://github.com/tailscale/tailscale/blob/main/ssh/tailssh/tailssh.go)).
+  and agent forwarding (`ssh/tailssh/tailssh.go:652-672` and `:1497` at
+  `4c8d345da084` in the
+  [Tailscale repo](https://github.com/tailscale/tailscale/blob/4c8d345da084/ssh/tailssh/tailssh.go)).
 - Tailscale API and OAuth clients. Tailnet-owned machine credentials created
   by an admin ([OAuth clients](https://tailscale.com/kb/1215/oauth-clients)).
 - tsnet. A Go library that embeds a whole Tailscale node in a process on a
@@ -130,7 +131,7 @@ The dev box is reached on its public IPv4 address, port 22.
 - DNS is the fragile part on Android. A MagicDNS name only resolves while the
   Tailscale app supplies DNS, and Android has open reports against it
   ([#14109](https://github.com/tailscale/tailscale/issues/14109),
-  [#10225](https://github.com/tailscale/tailscale/issues/10225)). A `100.x.y.z`
+  [#22273](https://github.com/tailscale/tailscale/issues/22273)). A `100.x.y.z`
   address skips DNS altogether.
 - Tailnet identity belongs to the user. Anything that joins the tailnet from
   inside PocketShell needs the user's login, shows up as a new device, waits
@@ -248,9 +249,10 @@ PocketShell's lap. It gives nothing that option 0 or option 3 gives better.
   phone, and the server supports what PocketShell needs. It is port 22 only,
   restarting `tailscaled` ends sessions, and check mode asks for a browser
   login on a 12-hour cycle by default, which does not fit PocketShell's
-  unattended `pocketshell` calls. PocketShell would also need a credential
-  kind for keyless authentication. Worth a separate proposal later; it is not
-  a prerequisite for anything above.
+  unattended `pocketshell` calls, and lengthening that cycle needs the
+  Premium plan ([pricing](https://tailscale.com/pricing)). PocketShell would
+  also need a credential kind for keyless authentication. Worth a separate
+  proposal later; it is not a prerequisite for anything above.
 - The link transport over a tailnet. It works in principle and gains nothing
   over SSH on the same network.
 
