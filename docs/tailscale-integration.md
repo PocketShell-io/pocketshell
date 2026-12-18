@@ -1,41 +1,57 @@
 # Tailscale integration (proposal)
 
-Status: proposal, 2026-12-18. Nothing here is locked and no app code changed.
-The maintainer picks an option; the pick becomes an issue from
-[First implementable step](#first-implementable-step). Code references are to
-`origin/main` at `cd8bfea49` with `vendor/pocketshell-core` at `91cfea208`.
-Once the decision is made, record it in [decisions.md](decisions.md) and cut
-this document down to the setup that still applies.
+Status: proposal, rewritten 2026-12-18 after the maintainer set the goal:
+retire the PocketShell gateway and reach hosts over a tailnet, with the
+Tailscale node inside the app and no Tailscale app on the phone. Nothing here
+is locked and no app code changed. Code references are to `origin/main` at
+`f01b134ab` with `vendor/pocketshell-core` at `b4d9498f4`; Tailscale sources
+are read at `v1.106.7`. Once the decision is made, record it in
+[decisions.md](decisions.md) and cut this document down to the design that
+ships.
 
 ## Summary
 
-It is possible today, with no code: Tailscale on the host and on the phone,
-and the host added under its tailnet name or `100.x.y.z` address. PocketShell
-dials `hostname:port` over whatever route Android has, and a connected
-Tailscale app supplies that route. On the dev box this was checked on
-2026-12-18: the host is an enrolled node and sshd answers on its tailnet
-address.
+Yes, it is possible. One thing is still unproven: that the node starts inside
+a real Android build.
 
-Deeper integration is possible but not recommended now. An embedded Tailscale
-node buys exactly one thing the documented setup cannot give: tailnet access
-while another VPN holds Android's single VPN slot. It costs a Go toolchain in
-the build, a larger APK, a recurring login, and an embedding path Tailscale
-does not support on Android.
+- **The node can live inside PocketShell.** tsnet is a Go library that runs a
+  whole Tailscale node on a userspace network stack. It needs no TUN device,
+  no `VpnService`, no VPN slot and no Tailscale app. A `gomobile` build of a
+  small wrapper around it compiles against `tailscale.com` v1.106.7, with one
+  opt-in import.
+- **What replaces the gateway.** The host runs `tailscale up` and keeps its
+  sshd. The phone signs in to the user's tailnet once, inside PocketShell,
+  and dials the host's tailnet address itself. The reverse-tunnel agent on
+  the host, the gateway server, the routing token and its broker, Google
+  sign-in as a way to reach a host, and the pairing step all leave the path.
+- **What it does not replace.** The `pocketshell` host CLI stays where
+  sessions, usage or env are used, because that code must run where the agents
+  run ([server-setup.md](server-setup.md)). A host used as a plain terminal
+  needs nothing from PocketShell at all.
+- **Costs.** 22 MB per CPU architecture added to the APK, a Go toolchain in
+  the build, a Tailscale login every 180 days unless expiry is turned off, a
+  second device identity per phone, and a dependency on Tailscale's
+  coordination server.
+- **Platforms.** Android: feasible. iOS: feasible in the library, but
+  PocketShell has no iOS client. Web: not possible. Desktop: possible, in its
+  own repository.
 
-Recommendation: adopt the documented setup, ship one small in-app hint for its
-common failure (a tailnet address that does not answer because Tailscale is
-off), and defer the rest until a user actually hits the VPN-slot problem.
+Recommendation: run a one-day spike on a phone. If it passes, ship the node
+behind the existing plain dial, then follow the
+[Migration path](#migration-path) to retire the gateway.
 
 ## Why it is worth considering
 
-- A host behind NAT or on a carrier network needs no public address.
-- Port 22 can leave the public internet. A host reached on a public address
-  is there for every scanner; over Tailscale only identified tailnet members
-  can reach it.
-- The address is stable across networks, and peers usually connect directly
-  with no relay in the path.
-- Every app on the phone reaches the host, not only PocketShell: a dev server
-  on the host is usable from the phone browser without an SSH port forward.
+- A host behind NAT or on a home network needs no public address, and port 22
+  can leave the public internet. A host reached on a public address is there
+  for every scanner; over Tailscale only identified tailnet members can reach
+  it.
+- Nothing that PocketShell operates is left in the path. The gateway, its
+  deployment and its token broker are the parts that need maintaining today.
+- Peers usually connect directly with no relay, and SSH runs end to end over
+  WireGuard.
+- Every app on the phone reaches the host, not only PocketShell, when the user
+  also runs the Tailscale app.
 
 ## How PocketShell reaches a host today
 
@@ -64,17 +80,26 @@ Three transports sit under core's `SshCapability` seam, and
 3. Link. Core's `createLinkCapability` speaks one WebSocket to a relay that
    `pocketshell link run` on the host dials out to. No sshd is involved, and
    SFTP and port forwarding are unsupported (core `src/linkCapability.ts`).
-   Android does not have it yet (`link: false` in
-   `src/platform/android/androidApi.ts:102`).
+   Android does not have it yet.
 
 Marker presence, strictly validated, selects a transport, and core's #3059
 contract forbids falling back to plain SSH for a marked host
-(`savedHosts.ts:137-141`). A new transport would plug in at three points: a
+(`savedHosts.ts:136-140`). A new transport plugs in at three points: a
 `javax.net.SocketFactory` that hands sshj a connected socket, the native
-`transportCapabilities` reply (`src/native/sshCapability.ts:125-127`), and
-core's `unsupportedTransport` decision.
+`transportCapabilities` reply (`src/native/sshCapability.ts:126-139`), and
+core's `unsupportedTransport` decision (`src/platform/android/androidApi.ts:418`).
 
-The dev box is reached on its public IPv4 address, port 22.
+## What the gateway costs today
+
+| Piece | Where it runs | What it does |
+|---|---|---|
+| Host agent | Every host reached through the gateway: `pocketshell gateway enroll`, then `pocketshell gateway service install`, a systemd user unit on Linux | Runs the Go helper `pocketshell-link`. It holds one outbound connection to the gateway and starts a private per-user sshd for each stream. |
+| Gateway | Operated by PocketShell: `gateway.pocketshell.io` | Checks the phone's token, keeps the device registry, opens streams over the host's connection. |
+| Token broker | PocketShell's sync backend, `POST /gateway/token` | Turns a Google ID token into a routing token that lives at most 300 seconds. |
+| Phone code | `GatewayTunnel`, `GatewayTokenBroker`, `GatewayPairingStore`, the origin allowlist, the close-code map | Dials, mints, pairs and classifies. |
+| Release and CI | The private gateway repository and a read token | Every packaged lane that runs the gateway fixture checks the gateway out. A pull request from a fork fails that required check, because forks never receive the token. |
+
+This is the component the maintainer wants to retire.
 
 ## What Tailscale offers
 
@@ -87,161 +112,344 @@ The dev box is reached on its public IPv4 address, port 22.
   every plan ([MagicDNS](https://tailscale.com/kb/1081/magicdns)).
 - Android client. Open source
   ([tailscale-android](https://github.com/tailscale/tailscale-android),
-  BSD-3-Clause), package `com.tailscale.ipn`, distributed through Google Play,
-  F-Droid and a direct APK. It is a `VpnService` app, so it owns Android's
-  VPN slot. Its
-  [manifest](https://github.com/tailscale/tailscale-android/blob/main/android/src/main/AndroidManifest.xml)
-  also declares a `tailscale://navigate` deep link and exported entry points
-  for the actions `com.tailscale.ipn.CONNECT_VPN` and
-  `com.tailscale.ipn.DISCONNECT_VPN`, meant for launcher shortcuts and
-  Tasker. They are not a documented API.
-- Tailscale SSH. An optional server on Linux and macOS that takes over port
-  22 on the tailnet address only and authenticates by node identity instead
-  of SSH keys ([Tailscale SSH](https://tailscale.com/kb/1193/tailscale-ssh)).
-  The server source handles sessions, SFTP, local and remote TCP forwarding
-  and agent forwarding (`ssh/tailssh/tailssh.go:652-672` and `:1497` at
-  `4c8d345da084` in the
-  [Tailscale repo](https://github.com/tailscale/tailscale/blob/4c8d345da084/ssh/tailssh/tailssh.go)).
-- Tailscale API and OAuth clients. Tailnet-owned machine credentials created
-  by an admin ([OAuth clients](https://tailscale.com/kb/1215/oauth-clients)).
+  BSD-3-Clause), package `com.tailscale.ipn`. It is a `VpnService` app, so it
+  owns Android's VPN slot.
+- Tailscale SSH. An optional server on Linux and macOS that authenticates by
+  node identity instead of SSH keys ([Tailscale SSH](https://tailscale.com/kb/1193/tailscale-ssh)).
 - tsnet. A Go library that embeds a whole Tailscale node in a process on a
-  userspace network stack: no root, no TUN device, no VPN slot
+  userspace network stack. Its package doc reads: "No root privileges
+  required. No system daemons to install or manage." Each `Server` is its own
+  tailnet node. It takes an `AuthKey` or reports a login URL, `Dial` returns
+  an ordinary `net.Conn`, and `Store`, `Ephemeral`, `ControlURL` and
+  `AdvertiseTags` cover the rest
   ([pkg.go.dev/tailscale.com/tsnet](https://pkg.go.dev/tailscale.com/tsnet)).
-  Each `Server` is its own tailnet node. It authenticates with an auth key or
-  with an interactive login URL delivered to a log callback, and `Loopback()`
-  serves a credentialed SOCKS5 proxy on a loopback port. It is BSD-3-Clause.
-  It is not published as a mobile SDK: the official Android app builds its
-  own engine with `gomobile bind` from a `libtailscale` package that lives
-  only in that repo.
+  It is BSD-3-Clause. It ships no mobile SDK: asked for Swift and Java
+  bindings, Tailscale answered "tsnet at present only exists for Go"
+  ([#7240](https://github.com/tailscale/tailscale/issues/7240)). The official
+  Android app builds its own engine with `gomobile bind` from a
+  `libtailscale` package that lives only in that repo.
 
 ## Constraints
 
 - One VPN at a time. Android's `VpnService` reference states: "There can be
   only one VPN connection running at the same time. The existing interface is
-  deactivated when a new one is created." PocketShell must therefore not ship
-  a `VpnService` of its own. The Tailscale app, a corporate VPN and an
-  ad-blocking VPN all compete for that one slot.
-- Background survival belongs to another app. PocketShell's grace hold works
-  because of its own foreground service and wake lock (D21,
-  [architecture.md](architecture.md)). With Tailscale in the path the tunnel
-  lives in the Tailscale process, so whether it stays up during the grace
-  window and after Doze is a property of that app. This has not been
-  measured. Tailscale's mobile battery tracking issue
-  ([#3363](https://github.com/tailscale/tailscale/issues/3363)) is still open.
-- DNS is the fragile part on Android. A MagicDNS name only resolves while the
-  Tailscale app supplies DNS, and Android has open reports against it
-  ([#14109](https://github.com/tailscale/tailscale/issues/14109),
-  [#22273](https://github.com/tailscale/tailscale/issues/22273)). A `100.x.y.z`
-  address skips DNS altogether.
-- Tailnet identity belongs to the user. Anything that joins the tailnet from
+  deactivated when a new one is created." The Tailscale app, a corporate VPN
+  and an ad-blocking VPN all compete for that slot. A node inside PocketShell
+  takes no slot.
+- Tailnet identity belongs to the user. Anything that joins a tailnet from
   inside PocketShell needs the user's login, shows up as a new device, waits
   for approval when the tailnet requires it
   ([device approval](https://tailscale.com/kb/1099/device-approval)), and
   stops working when its key expires after 180 days unless expiry is disabled
   for that device ([key expiry](https://tailscale.com/kb/1028/key-expiry)).
-  The same applies to the host's own node.
-- Platform split. An in-process node is Android-only code in this repository.
-  Core would get a capability flag and a marker; desktop and web keep the
-  system client (D42).
-- Build cost. An embedded node adds a Go toolchain and `gomobile` to
-  `scripts/assemble-debug.sh` and CI, plus a native library per ABI. The APK
-  size increase has not been measured.
+- A third party. The coordination server is tailscale.com by default;
+  `ControlURL` can point at another one. The free Personal plan currently
+  allows up to 6 users and unlimited user devices
+  ([pricing](https://tailscale.com/pricing)). The tailnet's access policy
+  decides who reaches the host.
 - Store policy. Google Play's
   [VpnService policy](https://support.google.com/googleplay/android-developer/answer/12564964?hl=en)
-  applies to apps that own a VPN. PocketShell ships its APKs from GitHub
-  releases ([release.md](release.md)), and no option recommended here
-  declares `VpnService`.
-- A third party. The coordination server is tailscale.com by default. The
-  free Personal plan currently allows up to 6 users and unlimited user
-  devices ([pricing](https://tailscale.com/pricing)). The tailnet's access
-  policy decides who reaches the host.
-- iOS. PocketShell has no iOS client and none is planned in
-  [roadmap.md](roadmap.md). The same options would apply there with a Network
-  Extension in place of `VpnService`; iOS specifics were not checked for this
-  proposal.
+  applies to apps that own a VPN. No option here declares `VpnService`.
+  PocketShell ships its APKs from GitHub releases ([release.md](release.md)).
+- Platform split. An in-process node is Android-only code in this repository.
+  Core gets a capability flag and a routing rule; desktop and web keep the
+  system client (D42).
 
-## Options
+## Primary scenario: the node inside the app
 
-### 0. Documented setup (no code)
+```text
+today:   phone ──wss──► gateway.pocketshell.io ──► host agent ──► sshd
+         (routing token from the broker, minted from Google sign-in)
 
-1. On the host, `sudo tailscale up`. Leave OpenSSH serving it. In the admin
-   console disable key expiry for this node, or it leaves the tailnet after
-   180 days. `tailscale ip -4` prints the address, and
-   `tailscale status --json` the DNS name.
+primary: phone [ PocketShell ▸ tsnet node ] ══ WireGuard ══► host [ tailscaled ──► sshd ]
+         (one Tailscale login, inside PocketShell; no PocketShell server in the path)
+```
+
+### What replaces what
+
+| Today | With the tailnet |
+|---|---|
+| Host agent: `pocketshell gateway enroll`, `pocketshell gateway service install`, the `pocketshell-link` helper | `tailscale up` on the host. Nothing from PocketShell runs for the connection. |
+| Gateway server and its deployment | Nothing. Peers connect directly; the fallback relay belongs to Tailscale. |
+| Routing token, token broker, Google sign-in to reach a host | One Tailscale login in the app. Google sign-in remains for settings sync. |
+| Pairing store and the pasted host-key line | The host-key step every plain host already uses. |
+| `GatewayTunnel`, close codes 4400 to 4503, the origin allowlist | A `Socket` backed by the node. Node and peer states name the failures. |
+| `host_offline` close code | `Online` and `LastSeen` of the peer, known before any dial. |
+| `quota` close code | No quota. |
+
+### Host side
+
+In the order to try them:
+
+1. **System Tailscale and the existing sshd** (the default). `sudo tailscale
+   up`. sshd already listens on every address; the firewall then allows port
+   22 from `100.64.0.0/10` only. In the admin console, disable key expiry for
+   the node or the host leaves the tailnet after 180 days. If the phone uses
+   sessions, usage or env on that host, the `pocketshell` CLI stays exactly as
+   [server-setup.md](server-setup.md) describes it. It is the host API, and a
+   change of network path does not touch it.
+2. **A tsnet listener inside the `pocketshell` CLI** (later, optional). For a
+   machine where a system-wide install is unwanted, `pocketshell` could run
+   its own userspace node, as the phone does, and bridge tailnet connections
+   to local sshd: no root, no TUN, no service beyond the CLI. It reuses the
+   phone's Go module, built for Linux and macOS. It is not in the first cut,
+   because it keeps a PocketShell process on the host, which is the thing the
+   maintainer wants to retire.
+3. **Tailscale SSH instead of OpenSSH.** See
+   [Side options](#side-options). Not a prerequisite.
+
+On every enrolled host, `pocketshell gateway service uninstall` removes the
+agent.
+
+### Phone side
+
+**Build and size.** A Go module of about a hundred lines wraps tsnet,
+`gomobile bind` turns it into an AAR with one `libgojni.so` per architecture,
+and a thin Capacitor plugin exposes it through `src/native/`. A one-off build
+on 2026-12-18 with `tailscale.com` v1.106.7, the opt-in import below, NDK
+r27b, `-trimpath`, `-ldflags "-s -w"` and the 16 KiB flag gave:
+
+| | |
+|---|---|
+| `libgojni.so`, arm64-v8a | 22,130,256 bytes, 7,840,294 gzipped |
+| Generated Java classes | about 11 KB |
+| Compile, one architecture | 52 s cold on the maintainer's build machine, 9 s warm |
+
+A third party measured a tsnet bridge of this kind at v1.102.4 for a Flutter
+app: 21.7 MB for arm64-v8a and 23.3 MB for x86_64, with the APK growing by the
+full library size because `.so` files are stored uncompressed
+([quark #1881](https://github.com/autobutler-org/quark/issues/1881)). Ship
+arm64-v8a for phones and x86_64 for the emulator lanes. The app builds one APK
+per variant with no ABI split, so the library is carried once per
+architecture.
+
+**16 KiB pages.** Google Play requires 16 KB page support from apps that
+target Android 15 and later, and stops accepting updates without it on 1
+February 2027 ([page sizes](https://developer.android.com/guide/practices/page-sizes)).
+Linked with NDK r27b, `gomobile` produces 4 KiB-aligned segments by default.
+Passing `-extldflags=-Wl,-z,max-page-size=16384` gives `0x4000` alignment
+with RELRO alone in its segment, which that guide counts as compliant, for
+about 15 KB more.
+
+**Bytes.** `gomobile` cannot hand Java a Go connection: it silently leaves
+out a method that returns `io.ReadWriter` or `io.ReadWriteCloser`. Two
+shapes do bind:
+
+- Explicit byte calls. A `Conn` type with `read(byte[])`, `write(byte[])` and
+  `close()`. Java wraps it in a `Socket` subclass with its own streams, the
+  pattern `GatewayTunnelSocket` already uses (`GatewayTunnel.java:550`), and
+  `SshCapabilityPlugin.connectNow` hands sshj that socket through a
+  `SocketFactory`, as the gateway branch does. No listening port, no
+  credential.
+- A loopback relay. Go listens on `127.0.0.1`, bridges each connection to one
+  `tsnet.Dial`, and requires a token that exists only in native memory,
+  because every other app on the device can connect to a loopback port.
+
+Use the first: it opens no port to protect. Keep the second as the fallback
+if per-read JNI shows up in SFTP or port-forward throughput.
+
+**State.** `Dir` points inside app-private storage, excluded from backup and
+device transfer like the key vault. It holds `tailscaled.state`, which
+contains the node's private key. `Store` takes any implementation of one
+interface, so the values can pass through an Android Keystore-backed store,
+as `GatewayPairingStore` does.
+
+**Lifecycle.** Core's `ConnectionController` stays the only owner of dial,
+trust, reconnect and grace (D28, D42). The node is a transport under the
+`SshCapability` seam, reported in `transportCapabilities`
+(`SshCapabilityPlugin.java:350`) beside `gatewayTransport`. The node starts
+when PocketShell opens with a signed-in user and stops on sign-out. While SSH
+connections are live, `ForwardService` already holds the process with a wake
+lock for the grace window
+(`android/app/src/main/AndroidManifest.xml:61`), so the tunnel lives exactly
+as long as that policy says. That is one owner for the connection (D21), where
+the documented setup depends on a second app.
+
+**Route.** No new marker. A tailnet host is an ordinary `SavedHost` with a
+`100.x.y.z` address or a `<machine>.<tailnet>.ts.net` name, so the sync
+schema does not change and desktop and web see the same host. Core routes
+through the node exactly when the node is running and the target is one of its
+peers. Every other dial is today's plain dial. Matching against the node's own
+peer list avoids guessing from `100.64.0.0/10`, a range carriers share.
+
+### Sign-in and device enrolment
+
+1. The user adds a host by tailnet address or name, opens Tailscale in the
+   settings, or picks a device from the list.
+2. PocketShell starts its node. The node reports `NeedsLogin` and a login URL.
+3. The app opens the URL in a browser tab. The user signs in to their own
+   tailnet with the identity that tailnet already uses, Google included, and
+   approves the new device.
+4. The tailnet lists a new device, `pocketshell-<phone>`. If the tailnet
+   requires device approval, an admin approves it, and until then the node
+   reports `NeedsMachineAuth`.
+5. The node is `Running`, has its own `100.x.y.z` and sees its peers.
+
+The phone holds one node key, the class of secret the key vault already
+keeps. No auth key is stored and no tailnet-wide credential exists on the
+phone, so D19 and D23 hold. An auth key, pasted or scanned once, is the
+alternative for an unattended setup and the usual way to get a tagged node:
+`AdvertiseTags` is a request, and the coordination server decides.
+
+A node key expires after 180 days by default. The node then returns to
+`NeedsLogin` and PocketShell asks again. The admin console can turn expiry off
+for that device, and a tagged device has it off by default. Plan for the
+prompt and mention the switch.
+
+If the Tailscale app is installed and signed in too, the tailnet lists the
+phone twice, and an access policy that names devices must include
+PocketShell's. Sign-out calls the node's logout and deletes its state.
+
+### Finding hosts and naming failures
+
+The node's own peer list is a host picker that needs no API credential. For
+each peer it carries `HostName`, `DNSName`, `TailscaleIPs`, `OS`, `Tags`,
+`Online`, `LastSeen` and, when the host runs Tailscale SSH, `SSH_HostKeys`
+(Tailscale source `ipn/ipnstate/ipnstate.go`). So:
+
+- Add host lists the tailnet's devices, and one tap adds one by address.
+- The host list can show a tailnet host as online or offline.
+- A dial that fails names its cause. "Sign in to Tailscale" when the node is
+  not running. "Host offline, last seen …" when the peer is offline, which is
+  known before any dial. "This device is not visible to PocketShell's device,
+  check the tailnet access policy" when it is not a peer.
+
+MagicDNS names resolve inside the node's own network stack, so nothing depends
+on Tailscale DNS on the phone.
+
+### What gets simpler, what breaks
+
+Simpler than the gateway:
+
+- No PocketShell-operated relay, broker or device registry in the path, so
+  nothing to deploy, watch or pay for on that path.
+- No sign-in to reach a host. The identity that matters is the tailnet's.
+- No enrolment token, no helper from a private feed, no pairing line to paste.
+- No relay quota or availability to account for.
+- SFTP and port forwarding work as on any SSH host. The link transport has
+  neither.
+- Presence and a device list come from the node.
+- One owner for the background connection: PocketShell's own foreground
+  service.
+
+Costs and breakage:
+
+- The web client cannot embed a node. A browser opens no raw sockets and runs
+  no Go, so it needs Tailscale on the computer or it keeps the gateway. The
+  gateway was built for the browser, so retiring it is first a decision about
+  the web client.
+- Every user needs a tailnet. The gateway served users with no network of
+  their own.
+- A second device identity, device approval, and a login every 180 days.
+- The build cost above, plus a licence notice for BSD-3 code.
+- No supported mobile SDK: PocketShell owns the glue.
+- Network switches on Android, from Wi-Fi to mobile data, are unproven.
+- The coordination server is a dependency for new connections.
+- Retiring the gateway breaks `gateway`-marked hosts on every client unless
+  they are migrated first.
+- Security moves to the tailnet. Whoever signs in as the user on a new device
+  reaches the hosts, and the node key on the phone is as sensitive as the SSH
+  key.
+
+### Feasibility by platform
+
+**Android: feasible, with one thing left to prove.**
+
+- No VPN slot and no `VpnService`. The node runs on a userspace stack and
+  opens only its own sockets.
+- The blocker. Android denies app UIDs the netlink interface, so Go's
+  `net.Interfaces()` fails there, and until recently tsnet refused to start
+  ([#17311](https://github.com/tailscale/tailscale/issues/17311), open since
+  2025-09-27). Workarounds exist, such as a `getifaddrs` interface getter
+  ([#19455](https://github.com/tailscale/tailscale/pull/19455), not merged).
+- The fix. [PR #21152](https://github.com/tailscale/tailscale/pull/21152),
+  merged 2026-09-08, adds a last-resort interface list for Android. Its first
+  version left out cgo builds, which is what `gomobile` produces. A report
+  from 2026-10-11 hit exactly that, and the same reporter then started a node
+  on a physical phone with a local build tag.
+- The opt-in. Since v1.106 a cgo build gets that fallback with one blank
+  import, `_ "tailscale.com/feature/androidbin"`
+  ([678b3be66](https://github.com/tailscale/tailscale/commit/678b3be66bd73d405db24e706bcba44b705b901c)),
+  so no fork and no patch.
+- Checked here: that exact wrapper compiles for arm64-v8a, and the fallback is
+  in the linked library. Not checked: a node starting on a device. #17311 is
+  still open, and upstream fixed its own `GOOS=android` test builds only on
+  2026-12-17. The author of Haven, an Android SSH client, reported embedding
+  tsnet in the same thread.
+- If a network switch proves slow to notice, the module can register an
+  interface getter fed by Android's `ConnectivityManager`, which is what the
+  official app does from Java.
+
+**iOS: feasible in the library, nothing to do yet.** PocketShell has no iOS
+client and none is planned ([roadmap.md](roadmap.md)). The same Go library
+builds into an XCFramework, and userspace means no Network Extension
+entitlement. An independent Swift wrapper does exactly this
+([TailnetKit](https://github.com/willmortimer/TailnetKit), not an official
+SDK), and a third-party spike reached the same conclusion about entitlements
+([quark #1881](https://github.com/autobutler-org/quark/issues/1881)). iOS
+suspends a backgrounded app, so the node would run in the foreground only. No
+such PocketShell build has gone through App Review, and Apple has not been
+asked.
+
+**Web: not possible**, because a browser opens no raw sockets. **Desktop:
+possible**, in its own repository (D42).
+
+**Battery and background.** Nothing is measured. The node runs only while
+PocketShell or its foreground service runs. Tailscale's battery tracker for
+its mobile apps ([#3363](https://github.com/tailscale/tailscale/issues/3363))
+is about the VPN app, not this.
+
+## Fallbacks
+
+### A. Documented setup (no code)
+
+Works today, with Tailscale on the host and on the phone:
+
+1. On the host, `sudo tailscale up`. Leave OpenSSH serving it. Disable key
+   expiry for the node in the admin console. `tailscale ip -4` prints the
+   address and `tailscale status --json` the DNS name.
 2. On the phone, install the Tailscale app and sign in to the same tailnet.
 3. In PocketShell, add the host, or re-address the existing one, with the
    `100.x.y.z` address and port 22. Trust the host key as for any host.
-4. After relying on it for a while, take SSH off the public internet:
-   `ufw allow from 100.64.0.0/10 to any port 22 proto tcp`, then delete the
-   public `22/tcp` rule. Keep the hosting provider's console as the way back
-   in.
+4. After relying on it for a while, take SSH off the public internet: allow
+   port 22 from `100.64.0.0/10`, then delete the public rule. Keep the
+   hosting provider's console as the way back in.
 
-Re-addressing an existing host keeps its trust record. Prefer the address
-over the DNS name on Android; the name depends on Tailscale DNS, which is the
-part with open bugs.
+Re-addressing an existing host keeps its trust record. Prefer the address over
+the DNS name, because MagicDNS on Android has open reports
+([#14109](https://github.com/tailscale/tailscale/issues/14109),
+[#22273](https://github.com/tailscale/tailscale/issues/22273)).
 
 Limits: the VPN slot is taken, the grace window rides on the Tailscale app,
-and nothing tells a user with Tailscale off why the host does not answer.
+and nothing tells a user with Tailscale off why the host does not answer. On
+the dev box this setup was checked on 2026-12-18: the host is enrolled and
+sshd answers on its tailnet address.
 
-### 1. Tailnet-aware failure hint (small)
+### B. Tailnet-aware failure hint (small)
 
-When a plain dial fails and the target is a Tailscale address, say so:
-"This is a Tailscale address. Check that Tailscale is connected on this
-device and that the host is online." On Android, add an action that opens
-the Tailscale app when it is installed. No new credential, no new network
-call, no change for any other host.
+When a plain dial fails and the target looks like a Tailscale name or address,
+say: "This looks like a Tailscale address. Sign in to Tailscale in
+PocketShell, connect the Tailscale app, or check that the host is online." On
+Android, offer to open the Tailscale app when it is installed.
 
 A `*.ts.net` name and an address in `fd7a:115c:a1e0::/48` are Tailscale's
 own. An address in `100.64.0.0/10` only looks like Tailscale, because
-carriers and other overlays use that shared range too, so that wording stays
-"looks like". The decision is pure logic and belongs in core, where every
-client gets it. Opening another app is platform code and comes in through an
-extension point, as D42 requires.
+carriers and other overlays use that shared range too. The decision is pure
+logic and belongs in core. Opening another app is platform code and comes in
+through an extension point, as D42 requires.
 
-### 2. Host discovery through the Tailscale API (medium, deferred)
+### C. Host discovery through the Tailscale API (dropped)
 
-The app lists the user's tailnet devices and adds one on tap. It needs a
-tailnet API credential on the phone: OAuth clients are tailnet-owned, an
-admin must create them, and their device scope reaches every device in the
-tailnet. That conflicts with the standing rule that the phone holds no
-provider credentials (D19, D23), and a tailnet rarely has so many hosts that
-typing one address is the bottleneck.
+The node's peer list gives the same picker with no credential. The API route
+needs a tailnet-owned credential on the phone, which conflicts with D19 and
+D23.
 
-### 3. Embedded node through tsnet (deep, deferred)
-
-A Go module wrapped around tsnet, bound with `gomobile` into an AAR, behind a
-thin Capacitor plugin. `SshCapabilityPlugin.connectNow` gets a third branch:
-sshj is handed a socket that is backed by a tsnet connection, the same trick
-the gateway transport uses, so sshj resolves and dials nothing. Host-key
-pinning is unchanged because it is still SSH.
-
-What it gives: PocketShell reaches tailnet hosts while another VPN owns the
-VPN slot, and the user does not need the Tailscale app.
-
-What it costs:
-
-- An embedding path without support. tsnet documents no Android target, and
-  the official app carries its own glue. Tailscale's tracker has an open
-  report of tsnet failing to start on Android under `gomobile`
-  ([#17311](https://github.com/tailscale/tailscale/issues/17311)).
-- A first-run login that opens a browser, a new device on the user's tailnet,
-  device approval where it is enabled, and a repeat login every key-expiry
-  period unless the user disables expiry for the phone.
-- The build and size cost from the constraints above.
-- Node key material in app-private storage, with the same backup exclusion as
-  the key vault.
-
-If it is ever built, a marker on the host entry should select the transport,
-as `gateway` does, instead of guessing from the address. Routing the bytes
-through the SOCKS5 proxy `Loopback()` already serves would need only a few
-bridge calls, where piping every byte through JNI needs a streaming bridge.
-
-### 4. PocketShell as its own VPN app (rejected)
+### D. PocketShell as its own VPN app (rejected)
 
 A `VpnService` in PocketShell that routes traffic into a tailnet would take
 the VPN slot away from the real Tailscale app and from every other VPN, bring
 Play's VPN policy into scope, and put battery use and a Tailscale fork in
-PocketShell's lap. It gives nothing that option 0 or option 3 gives better.
+PocketShell's lap. The in-app node gives the same reach without any of it.
 
 ### Side options
 
@@ -249,51 +457,65 @@ PocketShell's lap. It gives nothing that option 0 or option 3 gives better.
   phone, and the server supports what PocketShell needs. It is port 22 only,
   restarting `tailscaled` ends sessions, and check mode asks for a browser
   login on a 12-hour cycle by default, which does not fit PocketShell's
-  unattended `pocketshell` calls, and lengthening that cycle needs the
-  Premium plan ([pricing](https://tailscale.com/pricing)). PocketShell would
-  also need a credential kind for keyless authentication. Worth a separate
-  proposal later; it is not a prerequisite for anything above.
+  unattended `pocketshell` calls; lengthening that cycle needs the Premium
+  plan ([pricing](https://tailscale.com/pricing)). PocketShell would also
+  need a credential kind for keyless authentication. Worth its own proposal
+  later.
 - The link transport over a tailnet. It works in principle and gains nothing
   over SSH on the same network.
 
 ### Comparison
 
-| | User needs | PocketShell builds | Main gain | Main cost |
+| | User needs | PocketShell builds | Retires the gateway | Main cost |
 |---|---|---|---|---|
-| 0. Documented setup | Tailscale app and account | A doc section | Hosts without a public address; port 22 leaves the internet | VPN slot; Tailscale off is a silent failure |
-| 1. Failure hint | Same as 0 | Core predicate and message, one Android action | The silent failure becomes a one-line instruction | Small; shared UI extension point |
-| 2. API host discovery | Same as 0 plus a tailnet API credential | API client, token storage, picker | One-tap host add | Tailnet-wide credential on the phone (D19, D23) |
-| 3. Embedded node | Only a Tailscale account | Go module, gomobile, plugin, marker, login flow | Works with another VPN in the slot | Unsupported embedding, recurring login, build and size cost |
-| 4. Own VPN app | Nothing extra | A Tailscale client | None | Everything in 3, plus the VPN slot and store policy |
+| Primary: node in the app | A Tailscale account | Go module, plugin, sign-in, device list; no server | Yes, for Android | Start on a device unproven; 22 MB per architecture; 180-day login |
+| A. Documented setup | Tailscale app and account | A doc section | For that user only | VPN slot; Tailscale off is a silent failure |
+| B. Failure hint | Same as A | Core predicate, one Android action | No | Small |
+| D. Own VPN app | Nothing extra | A Tailscale client | No | The VPN slot and store policy; rejected |
 
-## Tailscale or the PocketShell gateway
+## Migration path
 
-Both reach a host that has no public SSH port, and they solve different
-situations.
+0. **Today, no code.** The maintainer moves their own hosts to tailnet
+   addresses and uses them through the Tailscale app (fallback A).
+1. **Spike.** One day, time-boxed, under
+   [First implementable step](#first-implementable-step). A fail leaves
+   everything as it is.
+2. **Ship behind the plain dial.** The node, the sign-in and the device list
+   arrive. Nothing existing changes, and a user who never signs in to
+   Tailscale in PocketShell sees only the hint from B.
+3. **Make the tailnet the documented route for hosts behind NAT.** The
+   gateway docs say "existing installs", `pocketshell gateway enroll` prints
+   where to go instead, and no new host agent is recommended.
+4. **Retire.** On each host, `pocketshell gateway service uninstall`. Stop
+   the gateway and the broker. Remove the Android gateway code, the
+   `gateway-docker` lane and its read token. Core keeps the marker validator
+   until saved hosts are migrated, because a `gateway`-marked host must not
+   fall back to plain SSH (#3059). Then cut this document and the gateway
+   docs down.
 
-| | Gateway transport | Tailscale (option 0 or 1) |
-|---|---|---|
-| Host side | PocketShell agent dials out | Tailscale node |
-| Phone side | Google sign-in, enrolment, pairing | Tailscale app and account |
-| Path | Through `gateway.pocketshell.io` | Peer to peer, DERP as fallback |
-| Who runs it | PocketShell | The user |
-| Other apps on the phone | No | Yes, every app |
-| Subject to quota and relay availability | Yes | No |
+Three things must be true before step 4:
 
-The gateway is the right default for a user with no network of their own.
-Tailscale is the right path for a user who already runs one, and PocketShell
-should neither rebuild it nor get in its way.
+- The web client has an answer: Tailscale on the computer as a prerequisite,
+  or the gateway stays for the browser.
+- The gateway's logs show no dials for an agreed period.
+- Every enrolled host has moved.
+
+Until step 4 nothing is deleted, so every earlier step rolls back by
+reverting one change. The gateway remains the right answer for a user with no
+network of their own until the day it is switched off.
 
 ## Recommendation
 
-1. Adopt option 0 and document it here.
-2. Build option 1 as the first code change. It is small, shared, and turns
-   the only confusing failure of option 0 into an instruction.
-3. Defer options 2 and 3, and revisit when a user cannot free the VPN slot or
-   wants tailnet hosts without the Tailscale app. Then start with a time-boxed
-   spike that measures APK size, connect latency, and the login flow, and
-   decides on those numbers.
-4. Keep option 4 rejected.
+1. Use fallback A today on the maintainer's own hosts. It needs no code and it
+   already works.
+2. Run the spike. It is the only way to prove the start path for this build
+   shape, and everything else waits on its numbers.
+3. If it passes, build the primary scenario behind the plain dial, in the
+   slices under the next heading.
+4. Ship the failure hint either way: it is the instruction for every user who
+   stays on fallback A.
+5. Retire the gateway in order, once the three conditions above hold.
+6. Keep D rejected and C dropped.
 
 ## First implementable step
 
@@ -306,31 +528,49 @@ rule in place until these are confirmed:
 - the address and the DNS name both work, or only the address;
 - a phone wake from Doze reconnects without a manual retry.
 
-Step 2, first issue in this repository, "Tailnet-aware dial failure":
+Step 2, first issue in this repository, "Spike: tsnet node on Android":
 
-- Core: a pure predicate that recognizes `*.ts.net`, `100.64.0.0/10` and
-  `fd7a:115c:a1e0::/48`. When a plain dial fails (`connectionController.ts:1124-1137`),
-  the error text gains the sentence from option 1. Gateway and link hosts are
-  excluded, because for them `hostname` is only a label. Unit tests cover the
-  range boundaries, both address families, a look-alike such as
-  `ts.net.example.com`, and an ordinary public address that must not change.
-- Android: when the hint applies and `com.tailscale.ipn` is installed, the
-  failed state offers an action that opens the Tailscale app. It needs a
-  `<queries>` entry for that package. Sending `com.tailscale.ipn.CONNECT_VPN`
-  may follow as a best-effort extra, since that action is not a documented
-  API.
-- Reviewer evidence: a packaged journey that dials a `100.x` address nothing
-  answers, walks the retry ladder, and shows the hint and the action, plus a
-  control run against an unreachable public address that shows the old text.
+- Build the module and the AAR with the opt-in import and the 16 KiB flag, for
+  arm64-v8a and x86_64. Add a debug build with one screen that shows the
+  node's state, its login URL, the peer count and the app's memory use.
+- Pass, all on a physical phone, on the maintainer's tailnet or a throwaway
+  one:
+  1. The node starts and reaches `NeedsLogin` with a URL. This is the check
+     for #17311.
+  2. Sign-in completes, the device appears in the admin console, and the node
+     is `Running`.
+  3. A dial to a host's `100.x` address carries an SSH session with a PTY,
+     SFTP and one port forward.
+  4. Wi-Fi to mobile data and back: the session survives, or reconnects inside
+     the existing ladder.
+  5. Return from background inside the grace window reconnects without a
+     manual retry.
+  6. Numbers: connect latency beside a plain dial on the same network, memory
+     with the node off and on, battery over an hour.
+- Fail: any of 1 to 5 fails stops the work. Fall back to A and B, and revisit
+  when #17311 closes.
+- Evidence for the reviewer: the state log from the debug screen, logcat, and
+  the `readelf` output for the AAR. The spike branch is not merged.
 
-Step 3, separate repository: have the `pocketshell` CLI print the tailnet
-address when `tailscale` is running on the host. That change belongs to
-PocketShell-io/pocketshell-cli (D39) and follows that repository's flow.
+Step 3, product issues, only after a pass:
+
+- Core: the capability flag, the routing rule by peer list, the failure
+  wording, and the shape of the device list.
+- Android: the plugin, node lifecycle, the Keystore-backed store, and sign-in
+  through a browser tab.
+- Shared UI: the device picker.
+- Documents: a decision in [decisions.md](decisions.md), and a setup section
+  in [server-setup.md](server-setup.md).
+- The CLI, in its own repository (D39): the retirement pointer that step 3 of
+  the migration needs.
 
 ## Open questions for the maintainer
 
-- Is the VPN slot ever occupied on your phone by something other than
-  Tailscale? If never, option 3 has no case.
-- Should a tailnet host be marked in the host list, or stay an ordinary host
-  with a `100.x` address? Marking it adds UI for little value today.
-- Is Tailscale SSH worth its own proposal, given the browser login cycle?
+- Does the web client keep the gateway, or does Tailscale on the computer
+  become a prerequisite and the gateway go?
+- Is a Tailscale login every 180 days acceptable, or should setup walk the
+  user through turning key expiry off?
+- Should PocketShell's node take tailnet dials when the Tailscale app is
+  connected too? Recommended: yes, so that one app owns the connection.
+- Is the tsnet listener inside the CLI worth building later, for machines
+  where a system-wide Tailscale install is unwanted?
