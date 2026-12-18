@@ -31,10 +31,10 @@ a real Android build.
   `pocketshell sessions ...` inside the SSH session, so a change of network
   path does not touch it. A host used as a plain terminal needs nothing from
   PocketShell at all.
-- **Costs.** 22 MB per CPU architecture added to the APK, a Go toolchain in
-  the build, a Tailscale login every 180 days unless expiry is turned off, a
-  second device identity per phone, and a dependency on Tailscale's
-  coordination server.
+- **Costs.** About 22 MB added to the APK for each CPU architecture (24 MB
+  for x86_64), a Go toolchain in the build, a Tailscale login every 180 days
+  unless expiry is turned off, a second device identity per phone, and a
+  dependency on Tailscale's coordination server.
 - **Platforms.** Android: feasible. iOS: feasible in the library, but
   PocketShell has no iOS client. Web: not possible. Desktop: possible, in its
   own repository.
@@ -211,14 +211,31 @@ agent.
 **Build and size.** A Go module of about a hundred lines wraps tsnet,
 `gomobile bind` turns it into an AAR with one `libgojni.so` per architecture,
 and a thin Capacitor plugin exposes it through `src/native/`. A one-off build
-on 2026-12-18 with `tailscale.com` v1.106.7, the opt-in import below, NDK
-r27b, `-trimpath`, `-ldflags "-s -w"` and the 16 KiB flag gave:
+on 2026-12-18 with Go 1.27.4, the version `tailscale.com` v1.106.7 requires,
+the opt-in import below, NDK r27b, `-trimpath` and `-ldflags "-s -w"` gave:
 
 | | |
 |---|---|
-| `libgojni.so`, arm64-v8a | 22,130,256 bytes, 7,840,294 gzipped |
-| Generated Java classes | about 11 KB |
-| Compile, one architecture | 52 s cold on the maintainer's build machine, 9 s warm |
+| `libgojni.so`, arm64-v8a | 22,143,536 bytes, 7,843,418 gzipped |
+| `libgojni.so`, x86_64 | 23,803,888 bytes, 8,461,303 gzipped |
+| `classes.jar` | 13,102 bytes, 5 KB of them the wrapper's four classes |
+| Compile, one architecture | 66 s cold and 9 s warm for arm64-v8a, 61 s cold for x86_64, on the maintainer's build machine |
+
+The module exports one `Node` with `start`, `status`, `login`, `dial` and
+`close`, one `Conn` with `read`, `write` and `close`, and one `Status`. To
+build it:
+
+```sh
+go get -tool golang.org/x/mobile/cmd/gobind
+gomobile bind -target=android/arm64 -androidapi 26 -trimpath \
+  -ldflags="-s -w -extldflags=-Wl,-z,max-page-size=16384" -o tsnode.aar .
+```
+
+`-androidapi 26` is the app's minimum (`android/app/build.gradle:126`). Two
+things cost time here. `gomobile bind` refuses a module that lacks
+`golang.org/x/mobile` in its graph, hence the first line. And it splits
+`-ldflags` on spaces, so a second linker option joins the same `-Wl` group
+instead of starting a new one.
 
 A third party measured a tsnet bridge of this kind at v1.102.4 for a Flutter
 app: 21.7 MB for arm64-v8a and 23.3 MB for x86_64, with the APK growing by the
@@ -233,12 +250,15 @@ target Android 15 and later, and stops accepting updates without it on 1
 February 2027 ([page sizes](https://developer.android.com/guide/practices/page-sizes)).
 Linked with NDK r27b, `gomobile` produces 4 KiB-aligned segments by default.
 Passing `-extldflags=-Wl,-z,max-page-size=16384` gives `0x4000` alignment
-with RELRO alone in its segment, which that guide counts as compliant, for
-about 15 KB more.
+with RELRO alone in its segment, which that guide counts as compliant, at no
+change in file size: the segments move in memory, not in the file. The app
+builds with AGP 8.13.0 (`android/build.gradle:10`), which already aligns
+uncompressed libraries inside the APK, so this library needs only the flag.
 
-**Bytes.** `gomobile` cannot hand Java a Go connection: it silently leaves
-out a method that returns `io.ReadWriter` or `io.ReadWriteCloser`. Two
-shapes do bind:
+**Bytes.** `gomobile` cannot hand Java a Go connection. It leaves out a
+method that returns `io.ReadWriter` or `io.ReadWriteCloser` and the build
+passes; the only trace is a `skipped method` comment in the generated Java,
+which the AAR does not contain. Two shapes do bind:
 
 - Explicit byte calls. A `Conn` type with `read(byte[])`, `write(byte[])` and
   `close()`. Java wraps it in a `Socket` subclass with its own streams, the
@@ -382,8 +402,10 @@ Costs and breakage:
   import, `_ "tailscale.com/feature/androidbin"`
   ([678b3be66](https://github.com/tailscale/tailscale/commit/678b3be66bd73d405db24e706bcba44b705b901c)),
   so no fork and no patch.
-- Checked here: that exact wrapper compiles for arm64-v8a, and the fallback is
-  in the linked library. Not checked: a node starting on a device. #17311 is
+- Checked here: that exact wrapper builds for arm64-v8a and x86_64 through
+  `gomobile bind`, and the fallback is in the linked library:
+  `strings libgojni.so` names `feature/androidbin.fallbackInterfaces` and its
+  `init`. Not checked: a node starting on a device. #17311 is
   still open, and upstream fixed its own `GOOS=android` test builds only on
   2026-12-17. The author of Haven, an Android SSH client, reported embedding
   tsnet in the same thread.
